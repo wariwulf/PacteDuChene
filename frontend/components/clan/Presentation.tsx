@@ -517,10 +517,10 @@ export default function Presentation() {
                 Nous trouver
               </p>
               <p className="mt-1 font-[var(--font-cinzel)] text-base text-[#f1e3c2]">
-                Fenrir — Inni Gallia
+                Kerys — Dolavon
               </p>
               <p className="mt-0.5 text-xs text-[#aaa596]">
-                Javerdus, à proximité de Petra Mea
+                Dolavon, à proximité de Petra Mea
               </p>
             </div>
           </div>

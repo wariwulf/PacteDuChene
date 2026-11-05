@@ -25,6 +25,7 @@ function requirePaxDeiAdmin(
 
 router.get("/status", requireAuth, controller.status);
 router.post("/sync", requireAuth, requirePaxDeiAdmin, controller.sync);
+router.post("/sync/recipes", requireAuth, requirePaxDeiAdmin, controller.syncRecipes);
 router.use("/catalog", paxDeiCatalogAdminRoutes);
 
 export default router;

@@ -56,4 +56,21 @@ export interface PaxDeiSyncResult {
   resources: number;
   factionCatalog: number;
   durationMs: number;
+  recipeSync?: PaxDeiRecipeSyncReport;
+}
+
+export interface PaxDeiRecipeSyncReport {
+  indexCount: number;
+  discovered: number;
+  alreadyPresent: number;
+  downloaded: number;
+  inaccessible: number;
+  analyzed: number;
+  validated: number;
+  rejected: number;
+  saved: number;
+  saveErrors: number;
+  repositoryRejected: number;
+  rejectionReasons: Record<string, number>;
+  recipeIds: string[];
 }

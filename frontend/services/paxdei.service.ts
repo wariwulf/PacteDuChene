@@ -24,6 +24,7 @@ export interface PaxDeiRecipe {
   name: string;
   url: string;
   ingredients: PaxDeiRecipeIngredient[];
+  ingredientStatus: "AVAILABLE" | "EMPTY";
 }
 
 export type PaxDeiFactionId =

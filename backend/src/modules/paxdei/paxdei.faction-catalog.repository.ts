@@ -5,6 +5,10 @@ import {
 } from "./paxdei.catalog.types";
 import { PaxDeiItem } from "./paxdei.items.model";
 
+export function isManualCatalogReason(reason: string): boolean {
+  return reason === "MANUAL" || reason === "MANUAL_EXCLUSION";
+}
+
 export class PaxDeiFactionCatalogRepository {
   async upsertMany(rows: PaxDeiFactionCatalogData[]) {
     if (!rows.length) return;
@@ -13,8 +17,7 @@ export class PaxDeiFactionCatalogRepository {
     // ne doivent jamais être transformées en association automatique.
     const automatic = rows.filter(
       (row) =>
-        row.reason !== "MANUAL" &&
-        row.reason !== "MANUAL_EXCLUSION",
+        !isManualCatalogReason(row.reason),
     );
 
     if (!automatic.length) return;

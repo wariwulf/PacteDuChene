@@ -2,8 +2,9 @@ import { UserRole } from "../../common/constants/roles";
 import type { AuthenticatedUser } from "../auth/auth.types";
 import { User } from "../users/user.model";
 import { paxDeiItemsService } from "../paxdei/paxdei.items.service";
+import { getRecipeForItem } from "../paxdei/paxdei.recipes.service";
 import { factionsRepository, ordersRepository } from "./factions.repository";
-import type { CreateOrderInput, FactionConfigData, FactionId, OrderStatus, OrderItemSnapshot } from "./factions.types";
+import type { CreateOrderInput, FactionConfigData, FactionId, OrderStatus, OrderItemSnapshot, RecipeIngredientSnapshot } from "./factions.types";
 
 const DEFAULT_FACTIONS: FactionConfigData[] = [
   { factionId: "domaine-du-chene", name: "Domaine du Chêne", shortName: "Domaine", description: "Récolte, ressources et approvisionnement du Pacte.", icon: "🌳", leaderRoleId: "1523341164558946335", memberRoleIds: ["1485572407241736314", "1484103440551379035", "1484103523476967505"], orderChannelId: "1549033248535879720", enabled: true },
@@ -24,6 +25,39 @@ async function discordRoleIds(discordId?: string): Promise<string[]> {
 }
 
 function isGlobalAdmin(user: AuthenticatedUser) { return user.role === UserRole.OWNER || user.role === UserRole.ADMIN; }
+
+export function aggregateRecipeIngredients(
+  entries: Array<{ item: OrderItemSnapshot; ingredients: RecipeIngredientSnapshot[] }>,
+) {
+  const ingredients = new Map<string, RecipeIngredientSnapshot>();
+  for (const { item, ingredients: recipeIngredients } of entries) {
+    for (const ingredient of recipeIngredients) {
+      const quantity = ingredient.quantity * item.quantity;
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || !ingredient.name.trim()) {
+        throw new Error(`La recette de « ${item.name} » contient un ingrédient invalide.`);
+      }
+      const key = ingredient.itemId
+        ? `item:${ingredient.itemId}`
+        : `name:${ingredient.name.trim().toLocaleLowerCase()}`;
+      const existing = ingredients.get(key);
+      if (existing) existing.quantity += quantity;
+      else ingredients.set(key, { ...ingredient, quantity });
+    }
+  }
+  return [...ingredients.values()];
+}
+
+async function calculateRecipeIngredients(items: OrderItemSnapshot[]) {
+  const entries: Array<{ item: OrderItemSnapshot; ingredients: RecipeIngredientSnapshot[] }> = [];
+  for (const item of items) {
+    if (item.kind !== "PAXDEI_ITEM") {
+      throw new Error(`L’élément « ${item.name} » ne possède pas de recette Pax Dei vérifiable.`);
+    }
+    const recipe = await getRecipeForItem(item.itemId);
+    entries.push({ item, ingredients: recipe.ingredients });
+  }
+  return aggregateRecipeIngredients(entries);
+}
 
 export class FactionsService {
   async ensureDefaults() {
@@ -68,31 +102,63 @@ export class FactionsService {
     const faction = await this.get(factionId);
     if (!faction.enabled) throw new Error("Cette faction est désactivée.");
     if (!Array.isArray(input.items) || input.items.length === 0) throw new Error("Ajoutez au moins un élément à la commande.");
+    if (input.items.length > 20) throw new Error("Une commande ne peut pas contenir plus de 20 lignes d’objets.");
 
-    const items: OrderItemSnapshot[] = [];
-    for (const raw of input.items.slice(0, 20)) {
-      const quantity = Math.min(Math.max(Number(raw.quantity) || 0, 1), 99999);
-      if (!raw.itemId || !raw.name || !Number.isFinite(quantity)) continue;
-      let item = raw;
-      if (raw.kind === "PAXDEI_ITEM") {
+    const itemsById = new Map<string, OrderItemSnapshot>();
+    for (const raw of input.items) {
+      const quantity = Number(raw.quantity);
+      if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 99999) {
+        throw new Error("Chaque quantité commandée doit être un entier compris entre 1 et 99 999.");
+      }
+
+      const itemId = String(raw.itemId ?? "").trim();
+      const name = String(raw.name ?? "").trim();
+      if (!itemId || !name) throw new Error("Chaque élément doit avoir un identifiant et un nom.");
+
+      const kind = raw.kind === "CUSTOM" ? "CUSTOM" : "PAXDEI_ITEM";
+      let item: OrderItemSnapshot = {
+        itemId,
+        name,
+        imageUrl: raw.imageUrl,
+        externalUrl: raw.externalUrl,
+        quantity,
+        kind,
+      };
+      if (kind === "PAXDEI_ITEM") {
         try {
-          const catalog = await paxDeiItemsService.get(raw.itemId);
-          item = { ...raw, itemId: catalog.itemId, name: catalog.name, imageUrl: catalog.imageUrl, externalUrl: catalog.externalUrl, kind: "PAXDEI_ITEM" };
+          const catalog = await paxDeiItemsService.get(itemId);
+          item = { ...item, itemId: catalog.itemId, name: catalog.name, imageUrl: catalog.imageUrl, externalUrl: catalog.externalUrl };
         } catch { /* snapshot fourni par le client conservé si le catalogue est temporairement indisponible */ }
       }
-      items.push({ ...item, quantity });
+      const key = `${item.kind}:${item.itemId}`;
+      const existing = itemsById.get(key);
+      if (existing) {
+        if (existing.quantity + item.quantity > 99999) {
+          throw new Error("La quantité cumulée d’un objet ne peut pas dépasser 99 999.");
+        }
+        existing.quantity += item.quantity;
+      } else {
+        itemsById.set(key, item);
+      }
     }
+    const items = [...itemsById.values()];
     if (!items.length) throw new Error("Aucun élément valide dans la commande.");
 
     const source = input.kind === "CLAN" ? "CLAN" : "MEMBER";
     if (source === "CLAN" && !isGlobalAdmin(user)) throw new Error("Seul le propriétaire peut créer une commande de clan.");
 
+    const kind = input.kind ?? (factionId === "domaine-du-chene" ? "RESOURCE" : factionId === "guilde-des-artisans" ? "CRAFT" : "LOOT");
+    const calculatedIngredients = kind === "CRAFT"
+      ? await calculateRecipeIngredients(items)
+      : [];
     const orderId = `CMD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     return ordersRepository.create({
       orderId, factionId: faction.factionId as FactionId, requesterId: user.id, source,
-      kind: input.kind ?? (factionId === "domaine-du-chene" ? "RESOURCE" : factionId === "guilde-des-artisans" ? "CRAFT" : "LOOT"),
+      kind,
       visibility: input.visibility ?? "PUBLIC", status: "PENDING", title: (input.title?.trim() || items.map((i) => `${i.quantity} × ${i.name}`).join(", ")).slice(0, 160),
-      message: input.message?.trim(), items, recipeIngredients: input.recipeIngredients ?? [],
+      message: input.message?.trim(),
+      items,
+      recipeIngredients: calculatedIngredients,
     });
   }
 

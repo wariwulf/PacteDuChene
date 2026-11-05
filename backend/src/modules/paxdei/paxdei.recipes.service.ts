@@ -1,55 +1,135 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { paxDeiRecipeRepository } from "./paxdei.recipe.repository";
+import { parseRecipe } from "./paxdei.data-sync.service";
 
 const execFileAsync = promisify(execFile);
 const BASE = "https://paxdei.gaming.tools/fr/recipes/";
 const MAX_BUFFER = 12 * 1024 * 1024;
 
-function decodeHtml(value: string): string {
-  return value.replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&").replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&#(x?[0-9a-f]+);/gi, (_, raw: string) => { const code = raw.toLowerCase().startsWith("x") ? Number.parseInt(raw.slice(1),16) : Number.parseInt(raw,10); return Number.isFinite(code) ? String.fromCodePoint(code) : ""; });
-}
+export type RecipeLookupFailure = "NOT_FOUND" | "UPSTREAM_UNAVAILABLE" | "INVALID_RECIPE";
 
-function htmlToText(html: string): string {
-  return decodeHtml(html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, "\n").replace(/\r/g, "").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim());
+export class RecipeLookupError extends Error {
+  constructor(public readonly reason: RecipeLookupFailure, message: string) {
+    super(message);
+    this.name = "RecipeLookupError";
+  }
 }
 
 async function fetchHtml(url: string): Promise<string> {
   const command = process.platform === "win32" ? "curl.exe" : "curl";
-  const args = ["-L", "-sS", "--compressed", "-A", "PacteDuChene/1.0", "-H", "Accept: text/html,application/xhtml+xml", "--max-time", "20", "-w", "\n__PACTE_HTTP_STATUS__:%{http_code}", url];
-  const { stdout } = await execFileAsync(command, args, { maxBuffer: MAX_BUFFER, windowsHide: true });
+  const args = [
+    "-L", "-sS", "--compressed", "-A", "PacteDuChene/1.0",
+    "-H", "Accept: text/html,application/xhtml+xml", "--max-time", "20",
+    "-w", "\n__PACTE_HTTP_STATUS__:%{http_code}", url,
+  ];
+
+  let stdout: string;
+  try {
+    ({ stdout } = await execFileAsync(command, args, {
+      maxBuffer: MAX_BUFFER,
+      windowsHide: true,
+    }));
+  } catch (error) {
+    throw new RecipeLookupError(
+      "UPSTREAM_UNAVAILABLE",
+      `Gaming.Tools indisponible via ${command}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
   const marker = "__PACTE_HTTP_STATUS__:";
   const index = stdout.lastIndexOf(marker);
-  const status = Number.parseInt(stdout.slice(index + marker.length).trim(), 10);
-  const html = stdout.slice(0, index).trim();
-  if (!Number.isFinite(status) || status < 200 || status >= 300 || !html) throw new Error(`Gaming.Tools a répondu HTTP ${status || "inconnu"}.`);
+  const status = index >= 0
+    ? Number.parseInt(stdout.slice(index + marker.length).trim(), 10)
+    : NaN;
+  const html = index >= 0 ? stdout.slice(0, index).trim() : "";
+
+  if (status === 404) {
+    throw new RecipeLookupError("NOT_FOUND", "Recette absente de Gaming.Tools.");
+  }
+  if (!Number.isFinite(status) || status < 200 || status >= 300) {
+    throw new RecipeLookupError("UPSTREAM_UNAVAILABLE", `Gaming.Tools a répondu HTTP ${status || "inconnu"}.`);
+  }
+  if (!html || /<title>\s*Just a moment/i.test(html) || /cf-chl-/i.test(html) || /cloudflare/i.test(html)) {
+    throw new RecipeLookupError("UPSTREAM_UNAVAILABLE", "Gaming.Tools a renvoyé une réponse vide ou un challenge Cloudflare.");
+  }
   return html;
 }
 
-export interface PaxDeiRecipeIngredient { name: string; quantity: number; }
-export interface PaxDeiRecipe { recipeId: string; name: string; url: string; ingredients: PaxDeiRecipeIngredient[]; }
+export interface PaxDeiRecipeIngredient {
+  itemId?: string;
+  name: string;
+  quantity: number;
+  imageUrl?: string;
+}
 
-export async function getRecipeForItem(itemId: string): Promise<PaxDeiRecipe | null> {
-  const safeId = String(itemId || "").trim();
-  if (!safeId) return null;
-  const recipeId = `recipe_${safeId}`;
-  const url = `${BASE}${encodeURIComponent(recipeId)}`;
-  let html: string;
-  try { html = await fetchHtml(url); } catch { return null; }
-  const text = htmlToText(html);
-  const title = text.match(/(?:^|\n)#?\s*([^\n]+)\n\s*Image\b/i)?.[1]?.trim() || safeId;
-  const start = text.search(/\bRequirements\b/i);
-  const end = start >= 0 ? text.slice(start).search(/\bCrafted At\b/i) : -1;
-  const section = start >= 0 ? text.slice(start, end >= 0 ? start + end : undefined) : "";
-  const ingredients: PaxDeiRecipeIngredient[] = [];
-  for (const line of section.split("\n")) {
-    const clean = line.replace(/^Image:\s*/i, "").trim();
-    const match = clean.match(/^(.+?)\s*\|\s*(\d+)$/);
-    if (!match) continue;
-    const name = match[1].replace(/^Image:\s*/i, "").trim();
-    const quantity = Number(match[2]);
-    if (!name || !Number.isFinite(quantity) || quantity < 1) continue;
-    if (/^(Property|Required Skill|Difficulty|XP Multiplier|Unlock At Level)$/i.test(name)) continue;
-    if (!ingredients.some((item) => item.name === name && item.quantity === quantity)) ingredients.push({ name, quantity });
+export interface PaxDeiRecipe {
+  recipeId: string;
+  name: string;
+  url: string;
+  ingredients: PaxDeiRecipeIngredient[];
+  ingredientStatus: "AVAILABLE" | "EMPTY";
+}
+
+function mapStoredRecipe(storedRecipe: any): PaxDeiRecipe {
+  const ingredients = Array.isArray(storedRecipe.ingredients)
+    ? storedRecipe.ingredients.map((ingredient: any) => ({
+        itemId: ingredient.itemId || undefined,
+        name: ingredient.name,
+        quantity: ingredient.quantity,
+        imageUrl: ingredient.imageUrl || undefined,
+      }))
+    : [];
+  return {
+    recipeId: storedRecipe.recipeId,
+    name: storedRecipe.name,
+    url: storedRecipe.sourceUrl,
+    ingredients,
+    ingredientStatus: ingredients.length ? "AVAILABLE" : "EMPTY",
+  };
+}
+
+function parseRemoteRecipe(html: string, itemId: string, recipeId: string, url: string): PaxDeiRecipe {
+  try {
+    const parsed = parseRecipe(html, recipeId);
+    if (parsed.resultItemId !== itemId) {
+      throw new Error("Le résultat de la page ne correspond pas à l’objet demandé.");
+    }
+    return {
+      recipeId,
+      name: parsed.name,
+      url,
+      ingredients: parsed.ingredients,
+      ingredientStatus: parsed.ingredients.length ? "AVAILABLE" : "EMPTY",
+    };
+  } catch (error) {
+    if (error instanceof RecipeLookupError) throw error;
+    throw new RecipeLookupError("INVALID_RECIPE", error instanceof Error ? error.message : String(error));
   }
-  return { recipeId, name: title, url, ingredients };
+}
+
+export async function getRecipeForItem(itemId: string): Promise<PaxDeiRecipe> {
+  const safeId = String(itemId || "").trim().replace(/^item_/i, "");
+  if (!safeId) throw new RecipeLookupError("NOT_FOUND", "Identifiant d’objet vide.");
+
+  const isUsableStoredRecipe = (recipe: any) =>
+    recipe && Array.isArray(recipe.ingredients) &&
+    recipe.ingredients.every((ingredient: any) =>
+      Boolean(ingredient.name?.trim()) && Number.isSafeInteger(ingredient.quantity) && ingredient.quantity > 0,
+    ) && (recipe.ingredients.length > 0 || recipe.metadata?.validationVersion === 2);
+  const storedRecipes = await paxDeiRecipeRepository.findByResultItemId(safeId);
+  const storedRecipe = storedRecipes.find(isUsableStoredRecipe);
+  if (storedRecipe) return mapStoredRecipe(storedRecipe);
+
+  const recipeId = `recipe_${safeId}`;
+  const recipeById = await paxDeiRecipeRepository.findByRecipeId(recipeId);
+  if (isUsableStoredRecipe(recipeById)) return mapStoredRecipe(recipeById);
+
+  const url = `${BASE}${encodeURIComponent(recipeId)}`;
+  try {
+    return parseRemoteRecipe(await fetchHtml(url), safeId, recipeId, url);
+  } catch (error) {
+    if (error instanceof RecipeLookupError) throw error;
+    throw new RecipeLookupError("UPSTREAM_UNAVAILABLE", error instanceof Error ? error.message : String(error));
+  }
 }
