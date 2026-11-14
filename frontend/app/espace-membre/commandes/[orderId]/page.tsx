@@ -12,6 +12,7 @@ import {
   type OrderStatus,
 } from "@/services/factions.service";
 import OrderStatusBadge from "@/components/factions/OrderStatusBadge";
+import { resolvePaxDeiImageUrl } from "@/lib/paxdei-media";
 
 const themes: Record<FactionId, { accent: string; border: string; icon: string }> = {
   "domaine-du-chene": { accent: "text-emerald-300", border: "border-emerald-700/50", icon: "🌿" },
@@ -264,7 +265,11 @@ export default function OrderPage() {
                 >
                   {item.imageUrl ? (
                     <img
-                      src={item.imageUrl}
+                      src={
+                        item.kind === "PAXDEI_ITEM"
+                          ? resolvePaxDeiImageUrl(item.imageUrl)
+                          : item.imageUrl
+                      }
                       alt=""
                       className="h-12 w-12 shrink-0 rounded-lg object-contain"
                     />

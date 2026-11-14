@@ -125,10 +125,14 @@ export class FactionsService {
         kind,
       };
       if (kind === "PAXDEI_ITEM") {
-        try {
-          const catalog = await paxDeiItemsService.get(itemId);
-          item = { ...item, itemId: catalog.itemId, name: catalog.name, imageUrl: catalog.imageUrl, externalUrl: catalog.externalUrl };
-        } catch { /* snapshot fourni par le client conservé si le catalogue est temporairement indisponible */ }
+        const catalog = await paxDeiItemsService.get(itemId);
+        item = {
+          ...item,
+          itemId: catalog.itemId,
+          name: catalog.name,
+          imageUrl: catalog.imageUrl,
+          externalUrl: catalog.externalUrl,
+        };
       }
       const key = `${item.kind}:${item.itemId}`;
       const existing = itemsById.get(key);

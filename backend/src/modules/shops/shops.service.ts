@@ -6,7 +6,7 @@ import { Inventory } from "./inventory.model";
 import { ShopPurchase } from "./purchase.model";
 import { AdminNotification } from "./notification.model";
 import { FIXED_SHOPS } from "./shops.constants";
-import { paxDeiItemsService } from "../paxdei/paxdei.items.service";
+import { paxDeiItemsRepository } from "../paxdei/paxdei.items.repository";
 
 const tierValues = [1, 2, 3, 4, 5] as const;
 
@@ -61,6 +61,17 @@ function validateItem(data: any) {
   ) {
     throw new Error("Durée de limite invalide.");
   }
+}
+
+async function findCatalogItem(paxDeiItemId: string) {
+  if (!paxDeiItemId) return null;
+
+  const item = await paxDeiItemsRepository.findById(paxDeiItemId);
+  if (!item) {
+    throw new Error(`L'objet Pax Dei « ${paxDeiItemId} » est introuvable dans le catalogue MongoDB.`);
+  }
+
+  return item;
 }
 
 export class ShopsService {
@@ -159,9 +170,7 @@ export class ShopsService {
     validateItem(data);
 
     const paxDeiItemId = String(data.paxDeiItemId ?? "").trim();
-    const catalogItem = paxDeiItemId
-      ? await paxDeiItemsService.get(paxDeiItemId)
-      : null;
+    const catalogItem = await findCatalogItem(paxDeiItemId);
 
     const itemId = (catalogItem?.itemId ?? String(data.itemId)).trim().toLowerCase();
 
@@ -199,9 +208,7 @@ export class ShopsService {
     validateItem({ ...data, itemId });
 
     const paxDeiItemId = String(data.paxDeiItemId ?? "").trim();
-    const catalogItem = paxDeiItemId
-      ? await paxDeiItemsService.get(paxDeiItemId)
-      : null;
+    const catalogItem = await findCatalogItem(paxDeiItemId);
 
     const patch = {
       ...data,
@@ -539,7 +546,7 @@ export class ShopsService {
 
     if (quantity > 0) {
       const item = await ShopItem.findOne({ itemId });
-      const catalogItem = !item ? await paxDeiItemsService.get(itemId) : null;
+      const catalogItem = !item ? await findCatalogItem(itemId) : null;
 
       if (!item && !catalogItem) throw new Error("Article introuvable.");
 
@@ -550,8 +557,8 @@ export class ShopsService {
             shopId: item?.shopId ?? "administration",
             paxDeiItemId: item?.paxDeiItemId ?? catalogItem?.itemId ?? itemId,
             name: item?.name ?? catalogItem?.name ?? itemId,
-            imageUrl: item.imageUrl,
-            description: item.description,
+            imageUrl: item?.imageUrl ?? catalogItem?.imageUrl,
+            description: item?.description,
             acquiredAt: new Date(),
           },
           $inc: { quantity },

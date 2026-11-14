@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   createShopItem,
@@ -17,11 +17,15 @@ import {
   updateShopItem,
   uploadShopItemImage,
 } from "@/services/shops.service";
-import { getPaxDeiItem, searchPaxDeiItems, type PaxDeiItem } from "@/services/paxdei.service";
-
-const API_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000/api";
-const API_ORIGIN = API_URL.replace(/\/api\/?$/, "");
+import {
+  searchPaxDeiItems,
+  syncPaxDeiItemDetails,
+  type PaxDeiItem,
+} from "@/services/paxdei.service";
+import {
+  resolvePaxDeiImageUrl,
+  resolveShopItemImageUrl,
+} from "@/lib/paxdei-media";
 
 const FIXED_SHOP_IDS = [
   "comptoir-des-racines",
@@ -36,7 +40,7 @@ const blank = {
   imageUrl: "",
   description: "",
   externalUrl: "",
-  tier: 1,
+  tier: "",
   price: 0,
   stock: 0,
   currencyId: "bronze",
@@ -66,10 +70,25 @@ function generateItemId(name: string, shop?: Shop) {
   return `${base}-${suffix}`;
 }
 
-function mediaUrl(url?: string) {
-  if (!url) return "";
-  if (/^https?:\/\//i.test(url)) return url;
-  return `${API_ORIGIN}${url.startsWith("/") ? url : `/${url}`}`;
+function resolvePaxDeiTier(metadataTier: unknown, itemId: string): number | "" {
+  const metadataValue =
+    typeof metadataTier === "number" ||
+    (typeof metadataTier === "string" && metadataTier.trim() !== "")
+      ? Number(metadataTier)
+      : Number.NaN;
+
+  if (
+    Number.isInteger(metadataValue) &&
+    metadataValue >= 1 &&
+    metadataValue <= 5
+  ) {
+    return metadataValue;
+  }
+
+  const tierMarkers = [...itemId.matchAll(/_t([1-5])_/g)];
+  if (tierMarkers.length !== 1) return "";
+
+  return Number(tierMarkers[0][1]);
 }
 
 function AdminBoutiquesContent() {
@@ -90,6 +109,8 @@ function AdminBoutiquesContent() {
   const [paxDeiSearch, setPaxDeiSearch] = useState("");
   const [paxDeiResults, setPaxDeiResults] = useState<PaxDeiItem[]>([]);
   const [paxDeiSearching, setPaxDeiSearching] = useState(false);
+  const [paxDeiDetailsSyncing, setPaxDeiDetailsSyncing] = useState(false);
+  const paxDeiDetailsSyncInFlight = useRef(false);
   const searchParams = useSearchParams();
 
   async function load() {
@@ -177,13 +198,15 @@ function AdminBoutiquesContent() {
     }
   }
 
-  async function selectPaxDeiItem(paxItem: PaxDeiItem) {
+  function selectPaxDeiItem(paxItem: PaxDeiItem) {
     setPaxDeiResults([]);
     setPaxDeiSearch(paxItem.name);
     setError("");
+    setMsg("");
 
-    // On applique immédiatement les données du catalogue afin que la sélection
-    // reste utilisable même si la récupération de la page Gaming.Tools échoue.
+    const metadata = paxItem.metadata ?? {};
+    const tier = resolvePaxDeiTier(metadata.tier, paxItem.itemId);
+
     setItem((current: any) => ({
       ...current,
       paxDeiItemId: paxItem.itemId,
@@ -191,34 +214,57 @@ function AdminBoutiquesContent() {
       name: paxItem.name,
       imageUrl: paxItem.imageUrl ?? "",
       externalUrl: paxItem.externalUrl ?? "",
+      description:
+        typeof metadata.description === "string" ? metadata.description : "",
+      tier,
     }));
     setImageFile(null);
-    setImagePreview(mediaUrl(paxItem.imageUrl));
+    setImagePreview(resolvePaxDeiImageUrl(paxItem.imageUrl));
+  }
+
+  async function syncSelectedPaxDeiDetails() {
+    const itemId = item.paxDeiItemId as string | undefined;
+    const itemName = item.name as string;
+    if (!itemId || paxDeiDetailsSyncInFlight.current) return;
+
+    paxDeiDetailsSyncInFlight.current = true;
+    setPaxDeiDetailsSyncing(true);
+    setError("");
+    setMsg("");
 
     try {
-      const detail = await getPaxDeiItem(paxItem.itemId);
-      const metadata = detail.metadata ?? {};
-      const description = typeof metadata.description === "string"
-        ? metadata.description
-        : "";
-      const tier = Number(metadata.tier);
+      const refreshedItem = await syncPaxDeiItemDetails(itemId);
+      const metadata = refreshedItem.metadata ?? {};
+      const description =
+        typeof metadata.description === "string" && metadata.description.trim()
+          ? metadata.description
+          : "";
+      const refreshedTier = resolvePaxDeiTier(metadata.tier, itemId);
 
-      setItem((current: any) => ({
-        ...current,
-        paxDeiItemId: detail.itemId,
-        itemId: detail.itemId,
-        name: detail.name || current.name,
-        imageUrl: detail.imageUrl || current.imageUrl || "",
-        externalUrl: detail.externalUrl || current.externalUrl || "",
-        description: description || current.description || "",
-        tier: tier >= 1 && tier <= 5 ? tier : current.tier,
-      }));
+      setItem((current: any) => {
+        if (current.paxDeiItemId !== itemId) return current;
 
-      setImagePreview(mediaUrl(detail.imageUrl || paxItem.imageUrl));
+        return {
+          ...current,
+          ...(description ? { description } : {}),
+          ...(refreshedTier !== "" ? { tier: refreshedTier } : {}),
+        };
+      });
+
+      setMsg(
+        description
+          ? `Les détails de « ${itemName} » ont été actualisés. La description et le tier disponibles ont été repris dans le formulaire.`
+          : `Les détails de « ${itemName} » ont été synchronisés, mais aucune description n'a été trouvée. La description actuelle a été conservée.`,
+      );
     } catch (e) {
-      // Les données de base sont déjà appliquées : on ne bloque pas la création
-      // de l'article si Gaming.Tools est temporairement indisponible.
-      console.warn("Impossible de récupérer les détails Pax Dei", e);
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Impossible de synchroniser les détails de cet objet Pax Dei.",
+      );
+    } finally {
+      paxDeiDetailsSyncInFlight.current = false;
+      setPaxDeiDetailsSyncing(false);
     }
   }
 
@@ -282,6 +328,11 @@ function AdminBoutiquesContent() {
 
     if (!editing && !item.paxDeiItemId) {
       setError("Sélectionnez un objet Pax Dei avant de créer l'article.");
+      return;
+    }
+
+    if (!Number.isInteger(Number(item.tier)) || Number(item.tier) < 1 || Number(item.tier) > 5) {
+      setError("Sélectionnez un niveau valide entre Tier I et Tier V.");
       return;
     }
 
@@ -607,7 +658,7 @@ function AdminBoutiquesContent() {
                       className="flex w-full items-center gap-3 rounded-lg border border-green-800 bg-green-900/60 p-3 text-left hover:border-amber-600"
                     >
                       {paxItem.imageUrl ? (
-                        <img src={mediaUrl(paxItem.imageUrl)} alt="" className="h-12 w-12 rounded object-contain bg-black/20" />
+                        <img src={resolvePaxDeiImageUrl(paxItem.imageUrl)} alt="" className="h-12 w-12 rounded object-contain bg-black/20" />
                       ) : (
                         <div className="h-12 w-12 rounded border border-green-800 bg-green-950" />
                       )}
@@ -624,6 +675,16 @@ function AdminBoutiquesContent() {
                 <div className="mt-3 rounded-lg border border-green-800 bg-green-900/40 p-3">
                   <p className="text-sm font-semibold text-green-100">{item.name}</p>
                   <p className="mt-1 text-xs text-green-400">Identifiant Pax Dei : <span className="font-mono">{item.paxDeiItemId}</span></p>
+                  <button
+                    type="button"
+                    onClick={() => void syncSelectedPaxDeiDetails()}
+                    disabled={paxDeiDetailsSyncing || saving}
+                    className="mt-3 rounded-lg bg-amber-600 px-4 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {paxDeiDetailsSyncing
+                      ? "Synchronisation des détails…"
+                      : "Actualiser les détails depuis Gaming.Tools"}
+                  </button>
                 </div>
               )}
             </div>
@@ -655,7 +716,7 @@ function AdminBoutiquesContent() {
                 </div>
               ) : (
                 <div className="mb-3 flex h-40 items-center justify-center rounded-lg border border-dashed border-green-800 text-sm text-green-500">
-                  Aucune image sélectionnée
+                  Image indisponible
                 </div>
               )}
 
@@ -668,25 +729,6 @@ function AdminBoutiquesContent() {
               />
               <p className="mt-2 text-xs text-green-500">
                 JPG, PNG ou WebP · 5 Mo maximum.
-              </p>
-            </div>
-
-            <div>
-              <label className="mb-2 block text-sm font-semibold text-green-200">
-                URL de l'image (optionnelle)
-              </label>
-              <input
-                value={item.imageUrl}
-                onChange={(e) => {
-                  setItem({ ...item, imageUrl: e.target.value });
-                  if (!imageFile) setImagePreview(mediaUrl(e.target.value));
-                }}
-                placeholder="https://..."
-                disabled={saving}
-                className="w-full rounded-lg bg-green-950 p-3"
-              />
-              <p className="mt-2 text-xs leading-5 text-green-500">
-                Facultatif. Utile si l'image est déjà hébergée ailleurs. Si vous chargez un fichier depuis votre ordinateur, celui-ci sera utilisé en priorité.
               </p>
             </div>
 
@@ -728,11 +770,13 @@ function AdminBoutiquesContent() {
                 Niveau de l'article
               </label>
               <select
-                value={item.tier}
-                onChange={(e) => setItem({ ...item, tier: Number(e.target.value) })}
+                value={item.tier ?? ""}
+                onChange={(e) => setItem({ ...item, tier: e.target.value ? Number(e.target.value) : "" })}
+                required
                 disabled={saving}
                 className="mt-2 w-full rounded-lg bg-green-950 p-3"
               >
+                <option value="">Sélectionnez un tier</option>
                 <option value="1">Tier I — courant</option>
                 <option value="2">Tier II — peu courant</option>
                 <option value="3">Tier III — rare</option>
@@ -934,7 +978,7 @@ function AdminBoutiquesContent() {
                     >
                       {i.imageUrl ? (
                         <img
-                          src={mediaUrl(i.imageUrl)}
+                          src={resolveShopItemImageUrl(i.imageUrl, i.paxDeiItemId)}
                           alt=""
                           className="h-12 w-12 rounded object-cover"
                         />
@@ -978,7 +1022,7 @@ function AdminBoutiquesContent() {
                               i.purchaseLimitWindowHours ?? "24",
                           });
                           setImageFile(null);
-                          setImagePreview(mediaUrl(i.imageUrl));
+                          setImagePreview(resolveShopItemImageUrl(i.imageUrl, i.paxDeiItemId));
                           setPaxDeiSearch(i.name);
                           setPaxDeiResults([]);
                           setLimitEnabled(

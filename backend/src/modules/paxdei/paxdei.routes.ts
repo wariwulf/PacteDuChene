@@ -32,6 +32,20 @@ router.post(
   itemController.sync,
 );
 
+router.post(
+  "/items/:itemId/details/sync",
+  requireAuth,
+  requireRole("ADMIN", "OWNER"),
+  itemController.syncDetails,
+);
+
+router.get("/items/details-sync/status", requireAuth, requireRole("ADMIN", "OWNER"), itemController.detailsSyncStatus);
+router.post("/items/details-sync/start", requireAuth, requireRole("ADMIN", "OWNER"), itemController.startDetailsSync);
+router.post("/items/details-sync/stop", requireAuth, requireRole("ADMIN", "OWNER"), itemController.stopDetailsSync);
+router.post("/items/details-sync/resume", requireAuth, requireRole("ADMIN", "OWNER"), itemController.resumeDetailsSync);
+router.post("/items/details-sync/retry-failed", requireAuth, requireRole("ADMIN", "OWNER"), itemController.retryFailedDetailsSync);
+router.post("/items/details-sync/recheck-incomplete", requireAuth, requireRole("ADMIN", "OWNER"), itemController.recheckIncompleteDetailsSync);
+
 router.get(
   "/items/:itemId",
   requireAuth,

@@ -4,16 +4,9 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { buyShopItem, getShop, type Shop } from "@/services/shops.service";
+import { resolveShopItemImageUrl } from "@/lib/paxdei-media";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5000/api";
-const API_ORIGIN = API_URL.replace(/\/api\/?$/, "");
 const tiers = ["", "I", "II", "III", "IV", "V"];
-
-function mediaUrl(url?: string) {
-  if (!url) return "";
-  if (/^https?:\/\//i.test(url)) return url;
-  return `${API_ORIGIN}${url.startsWith("/") ? url : `/${url}`}`;
-}
 
 function currencyLabel(currencyId: string) {
   if (currencyId === "bronze") return "Bronze";
@@ -93,7 +86,7 @@ export default function BoutiqueDetailPage() {
               {shop.items.map((item) => {
                 const sold = item.stock >= 0 && item.stock === 0;
                 const unavailable = !shop.enabled || !item.enabled || sold;
-                const image = mediaUrl(item.imageUrl);
+                const image = resolveShopItemImageUrl(item.imageUrl, item.paxDeiItemId);
 
                 return (
                   <article

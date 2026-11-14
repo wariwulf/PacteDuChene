@@ -14,6 +14,7 @@ import {
   type PaxDeiItem,
   type PaxDeiRecipe,
 } from "@/services/paxdei.service";
+import { resolvePaxDeiImageUrl } from "@/lib/paxdei-media";
 
 const FACTION_IMAGES: Record<string, string> = {
   "domaine-du-chene": "/images/pacte/faction-domaine.png",
@@ -51,20 +52,7 @@ const FACTION_THEMES: Record<
 };
 
 function itemImageUrl(item: { imageUrl?: string } | null): string {
-  if (!item) return "";
-
-  const raw = item.imageUrl || "";
-  if (!raw) return "";
-
-  if (/^https?:\/\//i.test(raw)) {
-    return raw;
-  }
-
-  if (raw.startsWith("/")) {
-    return `https://cdn-hosted.gaming.tools/paxdei${raw}`;
-  }
-
-  return raw;
+  return resolvePaxDeiImageUrl(item?.imageUrl);
 }
 
 export default function OrderForm({
