@@ -7,7 +7,7 @@
     "dev": "ts-node-dev --respawn src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
-    "test": "npm run build && node --test dist/modules/paxdei/paxdei.data-sync.test.js dist/modules/paxdei/paxdei.local-read.test.js dist/modules/paxdei/paxdei.items-details.test.js dist/modules/paxdei/paxdei.items-preservation.test.js dist/modules/paxdei/paxdei.items-details-global.test.js"
+    "test": "npm run build && node --test dist/modules/paxdei/paxdei.data-sync.test.js dist/modules/paxdei/paxdei.local-read.test.js dist/modules/paxdei/paxdei.items-details.test.js dist/modules/paxdei/paxdei.items-preservation.test.js dist/modules/paxdei/paxdei.items-details-global.test.js dist/modules/quests/quests.transaction-errors.test.js"
   },
   "keywords": [],
   "author": "",

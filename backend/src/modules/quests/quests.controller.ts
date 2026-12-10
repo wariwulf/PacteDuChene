@@ -67,6 +67,66 @@ export async function getDeletedQuests(
   }
 }
 
+export async function getSuspendedQuests(_req: Request, res: Response) {
+  try {
+    const quests = await questsService.getSuspendedQuests();
+    return res.status(200).json({ success: true, data: { quests } });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Impossible de récupérer les quêtes suspendues.",
+    });
+  }
+}
+
+export async function suspendQuest(req: Request, res: Response) {
+  try {
+    const questId = String(req.params.questId ?? "").trim();
+    if (!questId) return res.status(400).json({ success: false, message: "L'identifiant de la quête est obligatoire." });
+
+    const result = await questsService.suspendQuest(questId);
+    return res.status(200).json({
+      success: true,
+      data: result,
+      message: result.skippedFiles > 0
+        ? `Quête suspendue. ${result.skippedFiles} fichier(s) ont été conservés car leur chemin était invalide ou ils restent référencés.`
+        : "Quête suspendue. Les progressions et preuves ont été effacées ; les récompenses acquises sont conservées.",
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Impossible de suspendre la quête.",
+    });
+  }
+}
+
+export async function reactivateQuest(req: Request, res: Response) {
+  try {
+    const questId = String(req.params.questId ?? "").trim();
+    if (!questId) return res.status(400).json({ success: false, message: "L'identifiant de la quête est obligatoire." });
+
+    const quest = await questsService.reactivateQuest(questId);
+    return res.status(200).json({ success: true, data: { quest }, message: "Quête réactivée. Les membres repartiront de zéro." });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Impossible de réactiver la quête.",
+    });
+  }
+}
+
+export async function getPendingQuestDeletions(_req: Request, res: Response) {
+  try {
+    const deletions = await questsService.getPendingPermanentDeletions();
+    return res.status(200).json({ success: true, data: { deletions } });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Impossible de récupérer les suppressions à reprendre.",
+    });
+  }
+}
+
 export async function restoreQuest(
   req: Request,
   res: Response
@@ -537,12 +597,14 @@ export async function deleteQuest(
       });
     }
 
-    await questsService.deleteQuest(questId);
+    const result = await questsService.deleteQuest(questId);
 
     return res.status(200).json({
       success: true,
-      message:
-        "Quête supprimée avec succès.",
+      data: result,
+      message: result.skippedFiles > 0
+        ? `Quête supprimée. ${result.skippedFiles} fichier(s) ont été conservés car leur chemin était invalide ou ils restent référencés.`
+        : "Quête supprimée définitivement. Les récompenses déjà acquises ont été conservées.",
     });
   } catch (error) {
     console.error(
@@ -556,6 +618,23 @@ export async function deleteQuest(
         error instanceof Error
           ? error.message
           : "Impossible de supprimer la quête.",
+    });
+  }
+}
+
+export async function archiveQuest(req: Request, res: Response) {
+  try {
+    const questId = String(req.params.questId ?? "").trim();
+    if (!questId) {
+      return res.status(400).json({ success: false, message: "L'identifiant de la quête est obligatoire." });
+    }
+
+    await questsService.archiveQuest(questId);
+    return res.status(200).json({ success: true, message: "Quête archivée. Elle pourra être restaurée." });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message: error instanceof Error ? error.message : "Impossible d'archiver la quête.",
     });
   }
 }

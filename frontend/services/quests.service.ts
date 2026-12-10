@@ -50,6 +50,58 @@ export async function getDeletedQuests(): Promise<QuestDefinition[]> {
   return response.data.quests;
 }
 
+export interface PendingQuestDeletion {
+  questId: string;
+  questName: string;
+  updatedAt?: string;
+  operation: "delete" | "suspend";
+}
+
+export async function getPendingQuestDeletions(): Promise<PendingQuestDeletion[]> {
+  const response = await apiFetch<{
+    success: boolean;
+    data: { deletions: PendingQuestDeletion[] };
+    message?: string;
+  }>("/quests/admin/deletions/pending");
+
+  if (!response.success) {
+    throw new Error(response.message ?? "Impossible de récupérer les suppressions à reprendre.");
+  }
+
+  return response.data.deletions;
+}
+
+export async function getSuspendedQuests(): Promise<QuestDefinition[]> {
+  const response = await apiFetch<QuestsResponse>("/quests/admin/suspended");
+  if (!response.success) {
+    throw new Error(response.message ?? "Impossible de récupérer les quêtes suspendues.");
+  }
+  return response.data.quests;
+}
+
+export async function suspendQuest(questId: string): Promise<{ skippedFiles: number; message?: string }> {
+  const response = await apiFetch<{
+    success: boolean;
+    data?: { skippedFiles?: number };
+    message?: string;
+  }>(`/quests/admin/${encodeURIComponent(questId)}/suspend`, { method: "POST" });
+  if (!response.success) {
+    throw new Error(response.message ?? "Impossible de suspendre la quête.");
+  }
+  return { skippedFiles: response.data?.skippedFiles ?? 0, message: response.message };
+}
+
+export async function reactivateQuest(questId: string): Promise<QuestDefinition> {
+  const response = await apiFetch<QuestResponse>(
+    `/quests/admin/${encodeURIComponent(questId)}/reactivate`,
+    { method: "POST" },
+  );
+  if (!response.success) {
+    throw new Error(response.message ?? "Impossible de réactiver la quête.");
+  }
+  return response.data.quest;
+}
+
 /**
  * Restaure une quête supprimée.
  */
@@ -146,11 +198,12 @@ export async function updateQuest(
  */
 export async function deleteQuest(
   questId: string
-): Promise<void> {
+): Promise<{ skippedFiles: number; message?: string }> {
   const response =
     await apiFetch<{
       success: boolean;
       message?: string;
+      data?: { skippedFiles?: number };
     }>(
       `/quests/${questId}`,
       {
@@ -163,6 +216,22 @@ export async function deleteQuest(
       response.message ??
         "Impossible de supprimer la quête."
     );
+  }
+
+  return {
+    skippedFiles: response.data?.skippedFiles ?? 0,
+    message: response.message,
+  };
+}
+
+export async function archiveQuest(questId: string): Promise<void> {
+  const response = await apiFetch<{ success: boolean; message?: string }>(
+    `/quests/admin/${encodeURIComponent(questId)}/archive`,
+    { method: "POST" },
+  );
+
+  if (!response.success) {
+    throw new Error(response.message ?? "Impossible d'archiver la quête.");
   }
 }
 

@@ -50,6 +50,10 @@ const questSchema = new Schema<QuestDocument>(
     rewardAmount: { type: Number, required: true, default: 0, min: 0 },
     rewardAchievementId: { type: String, trim: true },
     enabled: { type: Boolean, default: true },
+    deletedAt: { type: Date, default: null, index: true },
+    deletionPending: { type: Boolean, default: false, index: true },
+    suspendedAt: { type: Date, default: null, index: true },
+    suspensionPending: { type: Boolean, default: false, index: true },
   },
   { timestamps: true }
 );

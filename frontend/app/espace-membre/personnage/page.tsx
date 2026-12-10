@@ -1236,7 +1236,7 @@ export default function PersonnagePage() {
               </div>
 
               <Link
-                href={`/economie/${encodeURIComponent(id)}`}
+                href="/inventaire"
                 className="text-sm font-semibold text-amber-400 hover:text-amber-300"
               >
                 Détail →

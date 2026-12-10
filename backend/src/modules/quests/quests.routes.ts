@@ -5,11 +5,16 @@ import { requirePermission } from "../../middleware/role.middleware";
 import {
   getQuests,
   getDeletedQuests,
+  getPendingQuestDeletions,
+  getSuspendedQuests,
+  suspendQuest,
+  reactivateQuest,
   getQuest,
   restoreQuest,
   createQuest,
   updateQuest,
   deleteQuest,
+  archiveQuest,
   getUserQuests,
   startQuest,
   updateProgress,
@@ -72,9 +77,39 @@ router.use(requireAuth);
 
 // ADMIN / MODERATOR / chefs de faction Discord
 router.get(
+  "/admin/suspended",
+  requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
+  getSuspendedQuests
+);
+
+router.post(
+  "/admin/:questId/suspend",
+  requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
+  suspendQuest
+);
+
+router.post(
+  "/admin/:questId/reactivate",
+  requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
+  reactivateQuest
+);
+
+router.get(
+  "/admin/deletions/pending",
+  requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
+  getPendingQuestDeletions
+);
+
+router.get(
   "/admin/deleted",
   requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
   getDeletedQuests
+);
+
+router.post(
+  "/admin/:questId/archive",
+  requirePermission(SITE_PERMISSIONS.QUESTS_MANAGE),
+  archiveQuest
 );
 
 router.post(

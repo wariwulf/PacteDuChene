@@ -1,7 +1,12 @@
+import { promises as fs } from "fs";
+import path from "path";
+import mongoose from "mongoose";
+import type { ClientSession } from "mongoose";
 import { QuestsRepository } from "./quests.repository";
 import { EconomyService } from "../economy/economy.service";
 import { AchievementsService } from "../achievements/achievements.service";
 import { LevelsService } from "../levels/levels.service";
+import { isTransactionsUnsupported } from "./quests.transaction-errors";
 import {
   GameEvent,
 } from "../events/events.types";
@@ -20,6 +25,92 @@ function isQuestCategory(value: unknown): value is QuestCategory {
     typeof value === "string" &&
     QUEST_CATEGORIES.includes(value as QuestCategory)
   );
+}
+
+function resolveQuestUpload(url: string) {
+  const match = /^\/uploads\/(quests|quest-submissions)\/([^/\\?#]+)$/.exec(url);
+  if (!match) return null;
+
+  const [, directory, fileName] = match;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fileName) || fileName === "." || fileName === "..") {
+    return null;
+  }
+
+  const allowedRoot = path.resolve(process.cwd(), "uploads", directory);
+  const filePath = path.resolve(allowedRoot, fileName);
+  if (path.dirname(filePath) !== allowedRoot) return null;
+
+  return {
+    filePath,
+    directory,
+    allowedRoot,
+    kind: directory === "quest-submissions" ? "submission" as const : "quest-media" as const,
+  };
+}
+
+async function withOptionalMongoTransaction(
+  transactionalWork: (session: ClientSession) => Promise<void>,
+  fallbackWork: () => Promise<void>,
+) {
+  const session = await mongoose.startSession();
+  try {
+    try {
+      await session.withTransaction(() => transactionalWork(session));
+    } catch (error) {
+      if (!isTransactionsUnsupported(error)) throw error;
+      await fallbackWork();
+    }
+  } finally {
+    await session.endSession();
+  }
+}
+
+async function cleanupQuestUploadFiles(
+  fileUrls: string[],
+  processedFileUrls: string[],
+  findReferences: (url: string, kind: "quest-media" | "submission") => Promise<unknown>,
+  markProcessed: (url: string, skipped?: boolean) => Promise<unknown>,
+) {
+  const processed = new Set(processedFileUrls);
+  for (const url of fileUrls) {
+    if (processed.has(url)) continue;
+
+    const target = resolveQuestUpload(url);
+    if (!target) {
+      await markProcessed(url, true);
+      continue;
+    }
+    if (await findReferences(url, target.kind)) {
+      await markProcessed(url, true);
+      continue;
+    }
+
+    try {
+      const [rootRealPath, fileInfo] = await Promise.all([
+        fs.realpath(target.allowedRoot),
+        fs.lstat(target.filePath),
+      ]);
+      if (!fileInfo.isFile() || fileInfo.isSymbolicLink()) {
+        await markProcessed(url, true);
+        continue;
+      }
+
+      const fileRealPath = await fs.realpath(target.filePath);
+      const rootPrefix = `${rootRealPath}${path.sep}`;
+      if (!fileRealPath.startsWith(rootPrefix)) {
+        await markProcessed(url, true);
+        continue;
+      }
+
+      await fs.unlink(fileRealPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new Error(`Suppression de fichier interrompue ; relancez l'opération pour reprendre : ${url}`);
+      }
+    }
+
+    await markProcessed(url);
+  }
 }
 
 export class QuestsService {
@@ -80,6 +171,14 @@ export class QuestsService {
 
   async getDeletedQuests() {
     return this.questsRepository.findDeleted();
+  }
+
+  async getSuspendedQuests() {
+    return this.questsRepository.findSuspended();
+  }
+
+  async getPendingPermanentDeletions() {
+    return this.questsRepository.findPendingPermanentDeletions();
   }
 
   async updateQuestImage(questId: string, imageUrl: string) {
@@ -231,6 +330,10 @@ export class QuestsService {
       await this.questsRepository.findByQuestId(
         data.questId
       );
+
+    if (await this.questsRepository.findPermanentDeletionJob(data.questId)) {
+      throw new Error("Cet identifiant a déjà été supprimé définitivement et ne peut pas être réutilisé.");
+    }
 
     if (existing) {
       throw new Error(
@@ -815,9 +918,7 @@ export class QuestsService {
   // SUPPRESSION
   // =========================================================
 
-  async deleteQuest(
-    questId: string
-  ) {
+  async archiveQuest(questId: string) {
     const existing =
       await this.questsRepository.findByQuestId(
         questId
@@ -829,18 +930,89 @@ export class QuestsService {
       );
     }
 
-    const deleted =
+    const archived =
       await this.questsRepository.softDelete(
         questId
       );
 
-    if (!deleted) {
+    if (!archived) {
       throw new Error(
-        "Impossible de supprimer la quête."
+        "Impossible d'archiver la quête."
       );
     }
 
-    return deleted;
+    return archived;
+  }
+
+  async deleteQuest(questId: string) {
+    const job = await this.questsRepository.preparePermanentDeletion(questId);
+    if (!job) throw new Error("Quête introuvable.");
+    if (job.status === "completed") {
+      return { questId, skippedFiles: job.skippedFileUrls.length };
+    }
+
+    await withOptionalMongoTransaction(
+      (session) => this.questsRepository.deleteQuestData(questId, session),
+      () => this.questsRepository.deleteQuestData(questId),
+    );
+
+    const deletion = await this.questsRepository.findPermanentDeletionJob(questId);
+    if (!deletion) throw new Error("Le manifeste de suppression a disparu.");
+    await cleanupQuestUploadFiles(
+      deletion.fileUrls,
+      deletion.processedFileUrls,
+      (url, kind) => this.questsRepository.findFileReferences(url, kind),
+      (url, skipped) => this.questsRepository.markDeletionFileProcessed(questId, url, skipped),
+    );
+
+    const completed = await this.questsRepository.completePermanentDeletion(questId);
+    if (!completed) throw new Error("Impossible de finaliser le nettoyage de la quête.");
+
+    return { questId, skippedFiles: completed.skippedFileUrls.length };
+  }
+
+  async suspendQuest(questId: string) {
+    const job = await this.questsRepository.prepareQuestSuspension(questId);
+    if (!job) throw new Error("Quête introuvable ou déjà suspendue.");
+    if (job.status === "completed") {
+      return { questId, skippedFiles: job.skippedFileUrls.length };
+    }
+
+    await withOptionalMongoTransaction(
+      (session) => this.questsRepository.resetSuspendedQuestData(questId, session),
+      () => this.questsRepository.resetSuspendedQuestData(questId),
+    );
+
+    const suspension = await this.questsRepository.findSuspensionJob(questId);
+    if (!suspension) throw new Error("Le manifeste de suspension a disparu.");
+
+    await cleanupQuestUploadFiles(
+      suspension.fileUrls,
+      suspension.processedFileUrls,
+      (url, kind) => this.questsRepository.findFileReferences(url, kind),
+      (url, skipped) => this.questsRepository.markSuspensionFileProcessed(questId, url, skipped),
+    );
+
+    await withOptionalMongoTransaction(
+      async (session) => {
+        const completed = await this.questsRepository.completeSuspension(questId, session);
+        if (!completed) throw new Error("Impossible de finaliser la suspension de la quête.");
+      },
+      async () => {
+        const completed = await this.questsRepository.completeSuspension(questId);
+        if (!completed) throw new Error("Impossible de finaliser la suspension de la quête.");
+      },
+    );
+
+    const completed = await this.questsRepository.findSuspensionJob(questId);
+    if (!completed) throw new Error("Impossible de finaliser le manifeste de suspension.");
+    return { questId, skippedFiles: completed.skippedFileUrls.length };
+  }
+
+  async reactivateQuest(questId: string) {
+    const reactivated = await this.questsRepository.reactivateQuest(questId);
+    if (!reactivated) throw new Error("Quête suspendue introuvable ou opération de remise à zéro en cours.");
+    return reactivated;
   }
 
   async restoreQuest(

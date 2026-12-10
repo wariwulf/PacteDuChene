@@ -49,6 +49,7 @@ export interface QuestDefinition {
   rewardAchievementId?: string;
   enabled: boolean;
   deletedAt?: string | Date | null;
+  suspendedAt?: string | Date | null;
 }
 
 export interface UserQuestObjective {
