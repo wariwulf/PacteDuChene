@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
   administrationNavigation,
@@ -13,6 +13,17 @@ import {
 import { useAuth } from "@/contexts/AuthContext";
 import { hasPermission } from "@/lib/permissions";
 import { getCurrentMember } from "@/services/members.service";
+import {
+  getNotifications,
+  getUnreadNotificationCount,
+  markNotificationRead as markGeneralNotificationRead,
+  type NotificationItem,
+} from "@/services/notifications.service";
+import {
+  getAdminNotifications,
+  markNotificationRead as markShopNotificationRead,
+  type Notification as ShopNotification,
+} from "@/services/shops.service";
 
 function isAdminRole(role?: string) {
   const normalizedRole = String(role ?? "").toUpperCase();
@@ -61,6 +72,16 @@ export default function GlobalNavbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [generalNotifications, setGeneralNotifications] = useState<NotificationItem[]>([]);
+  const [shopNotifications, setShopNotifications] = useState<ShopNotification[]>([]);
+  const [notificationsForUser, setNotificationsForUser] = useState<string | null>(null);
+  const [generalUnreadCount, setGeneralUnreadCount] = useState(0);
+  const [shopUnreadCount, setShopUnreadCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [markingNotification, setMarkingNotification] = useState<string | null>(null);
+  const [notificationError, setNotificationError] = useState("");
+  const notificationRequestsInFlight = useRef(new Set<string>());
   const [openMenu, setOpenMenu] = useState<
     "pacte" | "activities" | "economy" | null
   >(null);
@@ -77,6 +98,57 @@ export default function GlobalNavbar() {
    * existant de members.service.ts.
    */
   const [memberAvatar, setMemberAvatar] = useState<string | null>(null);
+
+  const canViewAdminNotifications =
+    user?.role === "ADMIN" || user?.role === "OWNER";
+
+  const refreshAdminNotifications = useCallback(async (showLoading = false) => {
+    const requestedBy = user?.id;
+    const hasAdminRole = user?.role === "ADMIN" || user?.role === "OWNER";
+    if (!hasAdminRole || !requestedBy || notificationRequestsInFlight.current.has(requestedBy)) return;
+
+    notificationRequestsInFlight.current.add(requestedBy);
+    if (showLoading) setNotificationsLoading(true);
+
+    try {
+      const [generalData, generalCount, shopData] = await Promise.all([
+        getNotifications(true),
+        getUnreadNotificationCount(),
+        getAdminNotifications(true),
+      ]);
+
+      if (user?.id !== requestedBy) return;
+      setGeneralNotifications(generalData);
+      setShopNotifications(shopData.notifications);
+      setNotificationsForUser(requestedBy);
+      setGeneralUnreadCount(generalCount);
+      setShopUnreadCount(shopData.unreadCount);
+      setNotificationError("");
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : "Impossible de charger les notifications.",
+      );
+    } finally {
+      notificationRequestsInFlight.current.delete(requestedBy);
+      if (showLoading) setNotificationsLoading(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!canViewAdminNotifications || isLoading) return;
+
+    const initialRefresh = window.setTimeout(() => {
+      void refreshAdminNotifications(true);
+    }, 0);
+    const interval = window.setInterval(() => {
+      void refreshAdminNotifications();
+    }, 60_000);
+
+    return () => {
+      window.clearTimeout(initialRefresh);
+      window.clearInterval(interval);
+    };
+  }, [canViewAdminNotifications, isLoading, refreshAdminNotifications]);
 
   useEffect(() => {
     let cancelled = false;
@@ -168,6 +240,7 @@ export default function GlobalNavbar() {
     setMobileOpen(false);
     setAdminOpen(false);
     setUserMenuOpen(false);
+    setNotificationsOpen(false);
     setOpenMenu(null);
     setMemberAvatar(null);
 
@@ -189,12 +262,89 @@ export default function GlobalNavbar() {
     setMobileOpen(false);
     setAdminOpen(false);
     setUserMenuOpen(false);
+    setNotificationsOpen(false);
     setOpenMenu(null);
   }
 
   const username = user?.username ?? "Membre";
   const role = user?.role ?? "PLAYER";
   const userInitial = username.charAt(0).toUpperCase();
+  const hasNotificationsForCurrentUser = notificationsForUser === user?.id;
+  const unreadNotificationCount = hasNotificationsForCurrentUser
+    ? generalUnreadCount + shopUnreadCount
+    : 0;
+  const visibleGeneralNotifications = hasNotificationsForCurrentUser ? generalNotifications : [];
+  const visibleShopNotifications = hasNotificationsForCurrentUser ? shopNotifications : [];
+
+  async function markAdminNotificationRead(
+    source: "general" | "shop",
+    notificationId: string,
+  ) {
+    const requestKey = `${source}:${notificationId}`;
+    if (!user?.id || markingNotification) return;
+
+    setMarkingNotification(requestKey);
+    setNotificationError("");
+    try {
+      if (source === "general") {
+        const notification = visibleGeneralNotifications.find((item) => item._id === notificationId);
+        if (!notification || notification.read) return;
+        await markGeneralNotificationRead(notificationId);
+        setGeneralNotifications((current) =>
+          current.map((item) => item._id === notificationId
+            ? { ...item, read: true }
+            : item),
+        );
+        setGeneralUnreadCount((count) => Math.max(0, count - 1));
+      } else {
+        const notification = visibleShopNotifications.find((item) => item._id === notificationId);
+        if (!notification || notification.readBy.includes(user.id)) return;
+        await markShopNotificationRead(notificationId);
+        setShopNotifications((current) =>
+          current.map((item) => item._id === notificationId
+            ? { ...item, readBy: [...new Set([...item.readBy, user.id])] }
+            : item),
+        );
+        setShopUnreadCount((count) => Math.max(0, count - 1));
+      }
+    } catch (error) {
+      setNotificationError(
+        error instanceof Error ? error.message : "Impossible de marquer cette notification comme lue.",
+      );
+    } finally {
+      setMarkingNotification(null);
+    }
+  }
+
+  const notificationEntries = [
+    ...visibleGeneralNotifications
+      .filter((notification) => !notification.read)
+      .map((notification) => ({
+        id: `general:${notification._id}`,
+        notification,
+        source: "general" as const,
+        isRead: notification.read,
+        href: notification.type === "QUEST_SUBMISSION_CREATED"
+          ? "/administration/quetes/soumissions"
+          : notification.type === "ACHIEVEMENT_SUBMISSION_CREATED"
+            ? "/administration/exploits"
+            : "/administration/quetes",
+      })),
+    ...visibleShopNotifications
+      .filter((notification) =>
+        !user?.id || !notification.readBy?.includes(user.id),
+      )
+      .map((notification) => ({
+        id: `shop:${notification._id}`,
+        notification,
+        source: "shop" as const,
+        isRead: Boolean(user?.id && notification.readBy?.includes(user.id)),
+        href: "/administration/boutiques?notifications=1",
+      })),
+  ].sort((a, b) =>
+    new Date(b.notification.createdAt ?? 0).getTime() -
+    new Date(a.notification.createdAt ?? 0).getTime(),
+  );
 
   return (
     <nav className="sticky top-0 z-50 border-b border-white/10 bg-[#0b1711]/95 shadow-lg backdrop-blur-md">
@@ -255,6 +405,7 @@ export default function GlobalNavbar() {
                   );
                   setAdminOpen(false);
                   setUserMenuOpen(false);
+                  setNotificationsOpen(false);
                 }}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "pacte"}
@@ -302,6 +453,7 @@ export default function GlobalNavbar() {
                   );
                   setAdminOpen(false);
                   setUserMenuOpen(false);
+                  setNotificationsOpen(false);
                 }}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "activities"}
@@ -349,6 +501,7 @@ export default function GlobalNavbar() {
                   );
                   setAdminOpen(false);
                   setUserMenuOpen(false);
+                  setNotificationsOpen(false);
                 }}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "economy"}
@@ -393,6 +546,7 @@ export default function GlobalNavbar() {
                 onClick={() => {
                   setAdminOpen((value) => !value);
                   setUserMenuOpen(false);
+                  setNotificationsOpen(false);
                   setOpenMenu(null);
                 }}
                 aria-haspopup="menu"
@@ -438,6 +592,134 @@ export default function GlobalNavbar() {
         <div className="flex min-w-0 flex-1 items-center justify-end gap-2 sm:gap-3">
 
           {!isLoading && isAuthenticated ? (
+            <>
+            {canViewAdminNotifications && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextOpen = !notificationsOpen;
+                    setNotificationsOpen(nextOpen);
+                    setUserMenuOpen(false);
+                    setAdminOpen(false);
+                    setOpenMenu(null);
+                    if (nextOpen) void refreshAdminNotifications(true);
+                  }}
+                  aria-label={`Notifications administrateur, ${unreadNotificationCount} non lue(s)`}
+                  aria-haspopup="dialog"
+                  aria-expanded={notificationsOpen}
+                  className={`relative flex h-10 w-10 items-center justify-center rounded-lg border transition ${
+                    notificationsOpen
+                      ? "border-amber-600 bg-white/10 text-amber-300"
+                      : "border-white/10 text-emerald-100 hover:border-amber-700/60 hover:bg-white/5"
+                  }`}
+                >
+                  <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+                  </svg>
+                  {unreadNotificationCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex min-h-5 min-w-5 items-center justify-center rounded-full border border-[#0b1711] bg-amber-600 px-1 text-[10px] font-bold text-white">
+                      {unreadNotificationCount > 99 ? "99+" : unreadNotificationCount}
+                    </span>
+                  )}
+                </button>
+
+                {notificationsOpen && (
+                  <section
+                    role="dialog"
+                    aria-label="Notifications administrateur"
+                    style={{
+                      height: "fit-content",
+                      maxHeight: "calc(100dvh - 5.5rem)",
+                    }}
+                    className="absolute right-0 top-full z-[60] mt-2 flex w-[min(24rem,calc(100vw-1rem))] flex-col overflow-hidden rounded-xl border border-green-800 bg-[#0b1711] shadow-2xl shadow-black/50"
+                  >
+                    <header className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3">
+                      <div>
+                        <h2 className="font-semibold text-amber-100">Notifications</h2>
+                        <p className="text-xs text-green-300">{unreadNotificationCount} non lue(s)</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void refreshAdminNotifications(true)}
+                        disabled={notificationsLoading}
+                        className="rounded-md px-2 py-1 text-xs text-emerald-200 hover:bg-white/10 disabled:opacity-50"
+                      >
+                        {notificationsLoading ? "Actualisation…" : "Actualiser"}
+                      </button>
+                    </header>
+
+                    {notificationError && (
+                      <p role="alert" className="border-b border-red-900/60 bg-red-950/50 px-4 py-2 text-xs text-red-200">
+                        {notificationError}
+                      </p>
+                    )}
+
+                    <div
+                      style={{ maxHeight: "min(28rem, calc(100dvh - 10rem))" }}
+                      className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2"
+                    >
+                      {notificationsLoading && notificationEntries.length === 0 ? (
+                        <p className="p-4 text-sm text-green-300">Chargement des notifications…</p>
+                      ) : notificationEntries.length === 0 ? (
+                        <p className="rounded-lg border border-dashed border-green-800 p-4 text-sm text-green-400">
+                          Aucune notification.
+                        </p>
+                      ) : (
+                        <ul className="space-y-2">
+                          {notificationEntries.map((entry) => {
+                            const requestKey = `${entry.source}:${entry.notification._id}`;
+                            const createdAt = entry.notification.createdAt
+                              ? new Date(entry.notification.createdAt)
+                              : null;
+
+                            return (
+                              <li
+                                key={entry.id}
+                                className={`rounded-lg border p-3 ${entry.isRead
+                                  ? "border-green-900/70 bg-green-950/30"
+                                  : "border-amber-700/50 bg-amber-950/20"
+                                }`}
+                              >
+                                <Link
+                                  href={entry.href}
+                                  onClick={closeMenus}
+                                  className="block rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                                >
+                                  <div className="flex items-start justify-between gap-3">
+                                    <strong className="text-sm text-green-50">{entry.notification.title}</strong>
+                                    <span className="shrink-0 text-[10px] text-green-400">
+                                      {createdAt && !Number.isNaN(createdAt.getTime())
+                                        ? createdAt.toLocaleString("fr-FR")
+                                        : "Date indisponible"}
+                                    </span>
+                                  </div>
+                                  <p className="mt-1 text-sm text-green-200">{entry.notification.message}</p>
+                                  <p className={`mt-2 text-[10px] font-semibold uppercase tracking-wide ${entry.isRead ? "text-green-500" : "text-amber-400"}`}>
+                                    {entry.isRead ? "Lue" : "Non lue"} · {entry.source === "shop" ? "Achat" : "Site"}
+                                  </p>
+                                </Link>
+                                {!entry.isRead && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void markAdminNotificationRead(entry.source, entry.notification._id)}
+                                    disabled={markingNotification !== null}
+                                    className="mt-2 rounded-md border border-green-700/70 px-2.5 py-1 text-xs text-emerald-200 hover:bg-white/10 disabled:opacity-50"
+                                  >
+                                    {markingNotification === requestKey ? "Enregistrement…" : "Marquer comme lue"}
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )}
+
             <div className="relative">
 
               {/* =====================================================
@@ -449,6 +731,7 @@ export default function GlobalNavbar() {
                 onClick={() => {
                   setUserMenuOpen((value) => !value);
                   setAdminOpen(false);
+                  setNotificationsOpen(false);
                 }}
                 aria-haspopup="menu"
                 aria-expanded={userMenuOpen}
@@ -594,6 +877,7 @@ export default function GlobalNavbar() {
                 </div>
               )}
             </div>
+            </>
           ) : !isLoading ? (
             <Link
               href="/connexion"
@@ -619,6 +903,7 @@ export default function GlobalNavbar() {
               setMobileOpen((value) => !value);
               setAdminOpen(false);
               setUserMenuOpen(false);
+              setNotificationsOpen(false);
               setOpenMenu(null);
             }}
             className="rounded-md border border-white/10 px-3 py-2 text-xl text-gray-200 transition hover:bg-white/10 lg:hidden"

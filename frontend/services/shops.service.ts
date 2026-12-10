@@ -90,11 +90,11 @@ export async function getInventory() {
   return r.data.items;
 }
 
-export async function getAdminNotifications() {
+export async function getAdminNotifications(unreadOnly = false) {
   const r = await apiFetch<{
     success: boolean;
     data: { notifications: Notification[]; unreadCount: number };
-  }>("/shops/admin/notifications");
+  }>(`/shops/admin/notifications?unreadOnly=${unreadOnly}`);
   return r.data;
 }
 

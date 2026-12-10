@@ -617,10 +617,10 @@ export class ShopsService {
       ? { readBy: { $ne: adminId } }
       : {};
 
-    return AdminNotification.find(q)
-      .sort({ createdAt: -1 })
-      .limit(50)
-      .lean();
+    const notifications = AdminNotification.find(q).sort({ createdAt: -1 });
+
+    if (!unreadOnly) notifications.limit(50);
+    return notifications.lean();
   }
 
   async markRead(adminId: string, id: string) {

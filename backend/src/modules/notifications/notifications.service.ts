@@ -39,10 +39,13 @@ export class NotificationsService {
   }
 
   async getForUser(userId: string, unreadOnly = false) {
-    return Notification.find({
+    const query = Notification.find({
       recipientId: userId,
       ...(unreadOnly ? { read: false } : {}),
-    }).sort({ createdAt: -1 }).limit(100);
+    }).sort({ createdAt: -1 });
+
+    if (!unreadOnly) query.limit(100);
+    return query;
   }
 
   async unreadCount(userId: string) {

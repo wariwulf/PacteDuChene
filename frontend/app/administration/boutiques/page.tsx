@@ -2,6 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   createShopItem,
   deleteShopItem,
@@ -92,6 +93,7 @@ function resolvePaxDeiTier(metadataTier: unknown, itemId: string): number | "" {
 }
 
 function AdminBoutiquesContent() {
+  const { user } = useAuth();
   const [shops, setShops] = useState<Shop[]>([]);
   const [selected, setSelected] = useState("");
   const [item, setItem] = useState<any>(blank);
@@ -455,19 +457,25 @@ function AdminBoutiquesContent() {
                 ) : (
                   <div className="space-y-2">
                     {notifications.map((notification) => (
-                      <button
-                        key={notification._id}
-                        type="button"
-                        onClick={() => notification.purchaseId && void openPurchase(notification.purchaseId, notification._id)}
-                        className={`w-full rounded-lg border p-3 text-left transition ${notification.readBy?.length ? "border-green-900 bg-green-950/40" : "border-amber-700/50 bg-amber-950/20 hover:bg-amber-950/30"}`}
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <strong className="text-green-100">🛒 {notification.title}</strong>
-                          <span className="text-xs text-green-500">{new Date(notification.createdAt).toLocaleString("fr-FR")}</span>
-                        </div>
-                        <p className="mt-1 text-sm text-green-300">{notification.message}</p>
-                        <p className="mt-2 text-xs text-amber-400">{notification.readBy?.length ? "Lue — ouvrir le détail" : "Nouvelle — ouvrir le détail"}</p>
-                      </button>
+                      (() => {
+                        const isRead = Boolean(user?.id && notification.readBy?.includes(user.id));
+
+                        return (
+                          <button
+                            key={notification._id}
+                            type="button"
+                            onClick={() => notification.purchaseId && void openPurchase(notification.purchaseId, notification._id)}
+                            className={`w-full rounded-lg border p-3 text-left transition ${isRead ? "border-green-900 bg-green-950/40" : "border-amber-700/50 bg-amber-950/20 hover:bg-amber-950/30"}`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <strong className="text-green-100">🛒 {notification.title}</strong>
+                              <span className="text-xs text-green-500">{new Date(notification.createdAt).toLocaleString("fr-FR")}</span>
+                            </div>
+                            <p className="mt-1 text-sm text-green-300">{notification.message}</p>
+                            <p className="mt-2 text-xs text-amber-400">{isRead ? "Lue — ouvrir le détail" : "Nouvelle — ouvrir le détail"}</p>
+                          </button>
+                        );
+                      })()
                     ))}
                   </div>
                 )}
