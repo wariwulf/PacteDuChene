@@ -1,8 +1,11 @@
 import { UserRole } from "../../common/constants/roles";
 import type { AuthenticatedUser } from "../auth/auth.types";
 import { User } from "../users/user.model";
+import { findByDiscordId } from "../discord/discord.repository";
+import { botService } from "../bot/bot.service";
 import { paxDeiItemsService } from "../paxdei/paxdei.items.service";
-import { getRecipeForItem } from "../paxdei/paxdei.recipes.service";
+import { getRecipeForItem, RecipeLookupError } from "../paxdei/paxdei.recipes.service";
+import { paxDeiFactionCatalogService } from "../paxdei/paxdei.faction-catalog.service";
 import { factionsRepository, ordersRepository } from "./factions.repository";
 import type { CreateOrderInput, FactionConfigData, FactionId, OrderStatus, OrderItemSnapshot, RecipeIngredientSnapshot } from "./factions.types";
 
@@ -24,7 +27,46 @@ async function discordRoleIds(discordId?: string): Promise<string[]> {
   } catch { return []; }
 }
 
-function isGlobalAdmin(user: AuthenticatedUser) { return user.role === UserRole.OWNER || user.role === UserRole.ADMIN; }
+function isGlobalAdmin(user: Pick<AuthenticatedUser, "role">) { return user.role === UserRole.OWNER || user.role === UserRole.ADMIN; }
+
+type OrderCreator = Pick<AuthenticatedUser, "id" | "role">;
+
+const BOT_ORDER_FACTIONS: readonly FactionId[] = [
+  "domaine-du-chene",
+  "guilde-des-artisans",
+  "confrerie-de-lepee",
+];
+
+export class DiscordOrderLinkError extends Error {
+  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
+    super(message);
+    this.name = "DiscordOrderLinkError";
+  }
+}
+
+export type BotOrderCreationErrorCode =
+  | "INVALID_DISCORD_ID"
+  | "ACCOUNT_NOT_LINKED"
+  | "ACCOUNT_SUSPENDED"
+  | "ACCOUNT_UNAVAILABLE"
+  | "FACTION_NOT_FOUND"
+  | "FACTION_DISABLED"
+  | "INVALID_ITEM"
+  | "ITEM_NOT_FOUND"
+  | "ITEM_NOT_ALLOWED"
+  | "INVALID_QUANTITY"
+  | "ORDER_NOT_CREATABLE";
+
+export class BotOrderCreationError extends Error {
+  constructor(
+    public readonly code: BotOrderCreationErrorCode,
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "BotOrderCreationError";
+  }
+}
 
 export function aggregateRecipeIngredients(
   entries: Array<{ item: OrderItemSnapshot; ingredients: RecipeIngredientSnapshot[] }>,
@@ -98,7 +140,85 @@ export class FactionsService {
     return roles.includes(faction.leaderRoleId);
   }
 
-  async createOrder(user: AuthenticatedUser, factionId: string, input: CreateOrderInput) {
+  async createOrderFromDiscord(
+    discordIdInput: string,
+    factionIdInput: string,
+    itemIdInput: string,
+    quantityInput: unknown,
+  ) {
+    const discordId = String(discordIdInput ?? "").trim();
+    if (!/^\d{17,20}$/.test(discordId)) {
+      throw new BotOrderCreationError("INVALID_DISCORD_ID", 400, "Identifiant Discord invalide.");
+    }
+    if (!BOT_ORDER_FACTIONS.includes(factionIdInput as FactionId)) {
+      throw new BotOrderCreationError("FACTION_NOT_FOUND", 404, "Faction introuvable.");
+    }
+    const factionId = factionIdInput as FactionId;
+    const itemId = String(itemIdInput ?? "").trim();
+    if (!itemId || itemId.length > 200) {
+      throw new BotOrderCreationError("INVALID_ITEM", 400, "Identifiant d’objet invalide.");
+    }
+    if (!Number.isSafeInteger(quantityInput) || Number(quantityInput) < 1 || Number(quantityInput) > 99999) {
+      throw new BotOrderCreationError("INVALID_QUANTITY", 400, "La quantité doit être un entier compris entre 1 et 99 999.");
+    }
+    const quantity = Number(quantityInput);
+
+    const member = await botService.findMemberByDiscordId(discordId);
+    if (!member) {
+      const link = await findByDiscordId(discordId);
+      if (link) {
+        throw new BotOrderCreationError("ACCOUNT_UNAVAILABLE", 403, "Le compte Pacte lié n’est pas disponible.");
+      }
+      throw new BotOrderCreationError("ACCOUNT_NOT_LINKED", 403, "Aucun compte Pacte n’est lié à ce compte Discord.");
+    }
+    if (member.status === "SUSPENDED") {
+      throw new BotOrderCreationError("ACCOUNT_SUSPENDED", 403, "Le compte Pacte est suspendu.");
+    }
+    if (member.status !== "ACTIVE") {
+      throw new BotOrderCreationError("ACCOUNT_UNAVAILABLE", 403, "Le compte Pacte n’est pas actif.");
+    }
+
+    const faction = await this.get(factionId);
+    if (!faction.enabled) {
+      throw new BotOrderCreationError("FACTION_DISABLED", 409, "Cette faction est désactivée.");
+    }
+
+    let catalogItem;
+    try {
+      catalogItem = await paxDeiItemsService.get(itemId);
+    } catch (error) {
+      if (error instanceof Error && error.message === "Objet Pax Dei introuvable.") {
+        throw new BotOrderCreationError("ITEM_NOT_FOUND", 404, "Objet introuvable dans le catalogue Pax Dei.");
+      }
+      throw error;
+    }
+    if (!(await paxDeiFactionCatalogService.isAllowed(factionId, catalogItem.itemId))) {
+      throw new BotOrderCreationError("ITEM_NOT_ALLOWED", 422, "Cet objet n’est pas disponible pour cette faction.");
+    }
+
+    try {
+      const order = await this.createOrder(
+        { id: member.memberId, role: member.role },
+        factionId,
+        {
+          items: [{
+            itemId: catalogItem.itemId,
+            name: catalogItem.name,
+            quantity,
+            kind: "PAXDEI_ITEM",
+          }],
+        },
+      );
+      return { order, faction };
+    } catch (error) {
+      if (error instanceof RecipeLookupError) {
+        throw new BotOrderCreationError("ORDER_NOT_CREATABLE", 422, "La recette requise est indisponible pour cet objet.");
+      }
+      throw error;
+    }
+  }
+
+  async createOrder(user: OrderCreator, factionId: string, input: CreateOrderInput) {
     const faction = await this.get(factionId);
     if (!faction.enabled) throw new Error("Cette faction est désactivée.");
     if (!Array.isArray(input.items) || input.items.length === 0) throw new Error("Ajoutez au moins un élément à la commande.");
@@ -156,8 +276,9 @@ export class FactionsService {
       ? await calculateRecipeIngredients(items)
       : [];
     const orderId = `CMD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const sequenceNumber = await ordersRepository.reserveSequenceNumber(faction.factionId as FactionId);
     return ordersRepository.create({
-      orderId, factionId: faction.factionId as FactionId, requesterId: user.id, source,
+      orderId, factionId: faction.factionId as FactionId, sequenceNumber, requesterId: user.id, source,
       kind,
       visibility: input.visibility ?? "PUBLIC", status: "PENDING", title: (input.title?.trim() || items.map((i) => `${i.quantity} × ${i.name}`).join(", ")).slice(0, 160),
       message: input.message?.trim(),
@@ -194,7 +315,37 @@ export class FactionsService {
     return ordersRepository.updateStatus(orderId, status, message);
   }
 
-  async attachDiscord(orderId: string, threadId: string, messageId: string) { return ordersRepository.attachDiscord(orderId, threadId, messageId); }
+  async attachDiscord(orderIdInput: string, parentChannelIdInput: string, threadIdInput: string, messageIdInput: string) {
+    const orderId = String(orderIdInput ?? "").trim();
+    const parentChannelId = String(parentChannelIdInput ?? "").trim();
+    const threadId = String(threadIdInput ?? "").trim();
+    const messageId = String(messageIdInput ?? "").trim();
+    const snowflakePattern = /^\d{17,20}$/;
+    if (!orderId) throw new DiscordOrderLinkError(400, "INVALID_ORDER_ID", "Référence de commande invalide.");
+    if (![parentChannelId, threadId, messageId].every((id) => snowflakePattern.test(id))) {
+      throw new DiscordOrderLinkError(400, "INVALID_DISCORD_ID", "Les identifiants Discord fournis sont invalides.");
+    }
+
+    const order = await ordersRepository.findById(orderId);
+    if (!order) throw new DiscordOrderLinkError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+    const faction = await factionsRepository.findById(order.factionId);
+    if (!faction || faction.orderChannelId !== parentChannelId) {
+      throw new DiscordOrderLinkError(400, "INVALID_PARENT_CHANNEL", "Le salon parent ne correspond pas à la faction de cette commande.");
+    }
+    if (order.discordThreadId && order.discordThreadId !== threadId) {
+      throw new DiscordOrderLinkError(409, "THREAD_ALREADY_LINKED", "Un autre fil Discord est déjà associé à cette commande.");
+    }
+
+    const attached = await ordersRepository.attachDiscord(orderId, parentChannelId, threadId, messageId);
+    if (attached) return attached;
+
+    // Le filtre de repository empêche une requête concurrente d'écraser une
+    // liaison différente. Relire pour rendre l'opération idempotente et explicite.
+    const current = await ordersRepository.findById(orderId);
+    if (!current) throw new DiscordOrderLinkError(404, "ORDER_NOT_FOUND", "Commande introuvable.");
+    if (current.discordThreadId === threadId) return current;
+    throw new DiscordOrderLinkError(409, "THREAD_ALREADY_LINKED", "Un autre fil Discord est déjà associé à cette commande.");
+  }
   async archiveForBot(orderId: string) { return ordersRepository.markArchived(orderId); }
   async internalActiveOrdersForBot() {
     const { Order } = await import("./factions.model");

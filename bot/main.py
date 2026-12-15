@@ -14,6 +14,13 @@ from services.economy import EconomyService
 from services.member_sync import MemberSyncService
 from services.events import DiscordEventService
 from services.orders import DiscordOrderService
+from services.order_interactions import OrderInteractionService, build_order_command
+from services.order_interactions import OrderPanelView
+from services.order_panel import OrderPanelService
+
+
+def register_order_panel_view(bot: commands.Bot, order_interaction_service: OrderInteractionService) -> None:
+    bot.add_view(OrderPanelView(order_interaction_service))
 
 
 class PacteBot(commands.Bot):
@@ -34,9 +41,24 @@ class PacteBot(commands.Bot):
         self.economy_service = EconomyService(self.api_client)
         self.event_service = DiscordEventService(self, self.api_client, settings.discord_guild_id, settings.event_poll_seconds, settings.pacte_site_url)
         self.order_service = DiscordOrderService(self, self.api_client, settings.discord_guild_id, settings.pacte_site_url, settings.order_poll_seconds)
+        self.order_interaction_service = OrderInteractionService(
+            self.api_client,
+            MemberService(self.api_client),
+            self.order_service,
+        )
+        self.order_panel_service = OrderPanelService(
+            self,
+            self.api_client,
+            settings.discord_guild_id,
+            self.order_interaction_service,
+        )
 
     async def setup_hook(self) -> None:
+        # Enregistrement avant la connexion Gateway : Discord peut router les
+        # custom_id persistants dès le premier événement d'interaction.
+        register_order_panel_view(self, self.order_interaction_service)
         self.tree.add_command(build_profile_command(MemberService(self.api_client)))
+        self.tree.add_command(build_order_command(self.order_interaction_service))
         self.tree.add_command(build_sync_members_command(self.member_sync_service))
         await register_economy(self, self.economy_service, self.settings.economy_voice_poll_seconds)
         self.event_service.start()
@@ -44,6 +66,9 @@ class PacteBot(commands.Bot):
         guild = discord.Object(id=self.settings.discord_guild_id)
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
+
+    async def on_ready(self) -> None:
+        await self.order_panel_service.ensure_panel()
 
     async def close(self) -> None:
         await self.order_service.stop()

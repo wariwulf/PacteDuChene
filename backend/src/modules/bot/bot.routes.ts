@@ -8,11 +8,15 @@ import {
   getBotBalances,
   claimDailyReward,
   rewardVoiceTick,
+  searchPaxDeiItemsForBot,
+  createFactionOrderForBot,
 } from "./bot.controller";
 
 const router = Router();
 router.use(requireBotAuth);
 router.get("/health", getBotHealth);
+router.get("/paxdei/items/search", searchPaxDeiItemsForBot);
+router.post("/factions/:factionId/orders", createFactionOrderForBot);
 router.get("/members/by-discord/:discordId", getMemberByDiscordId);
 router.post("/members/sync", syncDiscordMember);
 router.post("/members/sync/complete", completeDiscordMembersSync);

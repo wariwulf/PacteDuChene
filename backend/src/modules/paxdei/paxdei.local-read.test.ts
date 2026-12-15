@@ -283,6 +283,7 @@ test("faction orders snapshot MongoDB items and recalculate ingredients from loc
     const originalFindById = paxDeiItemsRepository.findById;
     const originalGetRecipe = recipesService.getRecipeForItem;
     const originalCreate = factionsRepositoryModule.ordersRepository.create;
+    const originalReserveSequenceNumber = factionsRepositoryModule.ordersRepository.reserveSequenceNumber;
     const originalFetch = globalThis.fetch;
     let savedOrder: Record<string, unknown> | undefined;
     let externalFetchCalls = 0;
@@ -306,6 +307,7 @@ test("faction orders snapshot MongoDB items and recalculate ingredients from loc
       ingredients: [{ itemId: "iron", name: "Fer", quantity: 3 }],
       ingredientStatus: "AVAILABLE",
     });
+    factionsRepositoryModule.ordersRepository.reserveSequenceNumber = async () => 1;
     factionsRepositoryModule.ordersRepository.create = async (data) => {
       savedOrder = data as unknown as Record<string, unknown>;
       return data as never;
@@ -325,6 +327,7 @@ test("faction orders snapshot MongoDB items and recalculate ingredients from loc
       assert.deepEqual(savedOrder?.recipeIngredients, [
         { itemId: "iron", name: "Fer", quantity: 6 },
       ]);
+      assert.equal(savedOrder?.sequenceNumber, 1);
 
       recipesService.getRecipeForItem = async () => {
         throw new recipesService.RecipeLookupError(
@@ -351,6 +354,7 @@ test("faction orders snapshot MongoDB items and recalculate ingredients from loc
       factionsModule.factionsService.get = originalGetFaction;
       paxDeiItemsRepository.findById = originalFindById;
       recipesService.getRecipeForItem = originalGetRecipe;
+      factionsRepositoryModule.ordersRepository.reserveSequenceNumber = originalReserveSequenceNumber;
       factionsRepositoryModule.ordersRepository.create = originalCreate;
       globalThis.fetch = originalFetch;
     }

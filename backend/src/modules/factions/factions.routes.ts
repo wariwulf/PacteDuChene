@@ -19,6 +19,10 @@ bot.use(requireBotAuth);
 bot.get("/pending-orders", controller.botPendingOrders);
 bot.get("/active-orders", controller.botActiveOrders);
 bot.get("/factions", controller.botFactions);
+bot.get("/order-panel", controller.botGetOrderPanel);
+bot.post("/order-panel/claim", controller.botClaimOrderPanel);
+bot.post("/order-panel/complete", controller.botCompleteOrderPanel);
+bot.post("/order-panel/release", controller.botReleaseOrderPanel);
 bot.post("/orders/:orderId/discord", controller.botAttachDiscord);
 bot.post("/orders/:orderId/archive", controller.botArchiveOrder);
 

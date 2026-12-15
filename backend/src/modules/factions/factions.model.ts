@@ -4,6 +4,19 @@ import type { FactionConfigData, FactionId, OrderDocumentData, OrderKind, OrderS
 export type FactionModelDocument = FactionConfigData & Document;
 export type OrderModelDocument = OrderDocumentData & Document;
 
+interface FactionOrderCounterData {
+  _id: FactionId;
+  value: number;
+}
+
+interface DiscordOrderPanelData {
+  _id: "order-panel";
+  channelId?: string;
+  messageId?: string;
+  leaseToken?: string;
+  leaseUntil?: Date;
+}
+
 const factionSchema = new Schema<FactionModelDocument>({
   factionId: { type: String, required: true, unique: true, index: true },
   name: { type: String, required: true, trim: true },
@@ -35,6 +48,7 @@ const ingredientSchema = new Schema({
 const orderSchema = new Schema<OrderModelDocument>({
   orderId: { type: String, required: true, unique: true, index: true },
   factionId: { type: String, required: true, index: true },
+  sequenceNumber: { type: Number, min: 1 },
   requesterId: { type: String, required: true, index: true },
   source: { type: String, enum: ["MEMBER", "CLAN"], default: "MEMBER", required: true },
   kind: { type: String, enum: ["RESOURCE", "CRAFT", "LOOT", "CLAN"], required: true },
@@ -44,6 +58,7 @@ const orderSchema = new Schema<OrderModelDocument>({
   message: { type: String, trim: true, maxlength: 5000 },
   items: { type: [itemSchema], default: [] },
   recipeIngredients: { type: [ingredientSchema], default: [] },
+  discordParentChannelId: { type: String, trim: true },
   discordThreadId: { type: String, trim: true, index: true },
   discordMessageId: { type: String, trim: true },
   statusMessage: { type: String, trim: true, maxlength: 2000 },
@@ -52,5 +67,36 @@ const orderSchema = new Schema<OrderModelDocument>({
   archivedAt: { type: Date, index: true },
 }, { timestamps: true });
 
+// Les commandes historiques n'ont pas de numéro : l'index partiel les exclut.
+orderSchema.index(
+  { factionId: 1, sequenceNumber: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { sequenceNumber: { $type: "number" } },
+  },
+);
+
+const factionOrderCounterSchema = new Schema<FactionOrderCounterData>({
+  _id: { type: String, required: true },
+  value: { type: Number, required: true, min: 1 },
+}, { versionKey: false });
+
 export const Faction = mongoose.model<FactionModelDocument>("Faction", factionSchema);
 export const Order = mongoose.model<OrderModelDocument>("FactionOrder", orderSchema);
+export const FactionOrderCounter = mongoose.model<FactionOrderCounterData>(
+  "FactionOrderCounter",
+  factionOrderCounterSchema,
+);
+
+const discordOrderPanelSchema = new Schema<DiscordOrderPanelData>({
+  _id: { type: String, enum: ["order-panel"], required: true },
+  channelId: { type: String, trim: true },
+  messageId: { type: String, trim: true },
+  leaseToken: { type: String, trim: true },
+  leaseUntil: { type: Date },
+}, { versionKey: false });
+
+export const DiscordOrderPanel = mongoose.model<DiscordOrderPanelData>(
+  "DiscordOrderPanel",
+  discordOrderPanelSchema,
+);

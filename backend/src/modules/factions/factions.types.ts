@@ -35,6 +35,8 @@ export interface RecipeIngredientSnapshot {
 export interface OrderDocumentData {
   orderId: string;
   factionId: FactionId;
+  /** Numéro séquentiel au sein de la faction. Absent sur les commandes historiques. */
+  sequenceNumber?: number;
   requesterId: string;
   source: "MEMBER" | "CLAN";
   kind: OrderKind;
@@ -44,6 +46,7 @@ export interface OrderDocumentData {
   message?: string;
   items: OrderItemSnapshot[];
   recipeIngredients?: RecipeIngredientSnapshot[];
+  discordParentChannelId?: string;
   discordThreadId?: string;
   discordMessageId?: string;
   statusMessage?: string;
