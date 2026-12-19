@@ -126,20 +126,77 @@ class OrderPanelView(discord.ui.View):
         self.service = service
 
     async def _open(self, interaction: discord.Interaction, faction_id: str) -> None:
-        await interaction.response.send_modal(
-            OrderSearchModal(self.service, interaction.user.id, faction_id)
+        interaction_id = getattr(interaction, "id", "unavailable")
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] _open entry interaction_id=%s faction_id=%s",
+            interaction_id,
+            faction_id,
         )
+        try:
+            await interaction.response.send_modal(
+                OrderSearchModal(self.service, interaction.user.id, faction_id)
+            )
+        except Exception:
+            LOGGER.exception(
+                "[ORDER-PANEL-TRACE] send_modal exception interaction_id=%s faction_id=%s",
+                interaction_id,
+                faction_id,
+            )
+            raise
+        else:
+            LOGGER.info(
+                "[ORDER-PANEL-TRACE] send_modal success interaction_id=%s faction_id=%s",
+                interaction_id,
+                faction_id,
+            )
+        finally:
+            LOGGER.info(
+                "[ORDER-PANEL-TRACE] _open exit interaction_id=%s faction_id=%s",
+                interaction_id,
+                faction_id,
+            )
+
+    async def on_error(
+        self,
+        interaction: discord.Interaction,
+        error: Exception,
+        item: discord.ui.Item[Any],
+        /,
+    ) -> None:
+        custom_id = getattr(item, "custom_id", None)
+        LOGGER.error(
+            "[ORDER-PANEL-TRACE] persistent view exception interaction_id=%s custom_id=%s",
+            getattr(interaction, "id", "unavailable"),
+            custom_id,
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        await super().on_error(interaction, error, item)
 
     @discord.ui.button(label="Domaine du Chêne", style=discord.ButtonStyle.success, emoji="🌳", custom_id="pacte:order-panel:domaine-du-chene")
     async def domaine(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] faction callback entry interaction_id=%s custom_id=%s",
+            getattr(interaction, "id", "unavailable"),
+            _button.custom_id,
+        )
         await self._open(interaction, "domaine-du-chene")
 
     @discord.ui.button(label="Guilde des Artisans", style=discord.ButtonStyle.primary, emoji="⚒️", custom_id="pacte:order-panel:guilde-des-artisans")
     async def artisans(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] faction callback entry interaction_id=%s custom_id=%s",
+            getattr(interaction, "id", "unavailable"),
+            _button.custom_id,
+        )
         await self._open(interaction, "guilde-des-artisans")
 
     @discord.ui.button(label="Confrérie de l'Épée", style=discord.ButtonStyle.danger, emoji="⚔️", custom_id="pacte:order-panel:confrerie-de-lepee")
     async def confrerie(self, interaction: discord.Interaction, _button: discord.ui.Button) -> None:
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] faction callback entry interaction_id=%s custom_id=%s",
+            getattr(interaction, "id", "unavailable"),
+            _button.custom_id,
+        )
         await self._open(interaction, "confrerie-de-lepee")
 
 

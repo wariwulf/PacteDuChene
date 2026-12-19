@@ -18,6 +18,8 @@ from services.order_interactions import OrderInteractionService, build_order_com
 from services.order_interactions import OrderPanelView
 from services.order_panel import OrderPanelService
 
+LOGGER = logging.getLogger(__name__)
+
 
 def register_order_panel_view(bot: commands.Bot, order_interaction_service: OrderInteractionService) -> None:
     bot.add_view(OrderPanelView(order_interaction_service))
@@ -54,21 +56,30 @@ class PacteBot(commands.Bot):
         )
 
     async def setup_hook(self) -> None:
-        # Enregistrement avant la connexion Gateway : Discord peut router les
-        # custom_id persistants dès le premier événement d'interaction.
-        register_order_panel_view(self, self.order_interaction_service)
-        self.tree.add_command(build_profile_command(MemberService(self.api_client)))
-        self.tree.add_command(build_order_command(self.order_interaction_service))
-        self.tree.add_command(build_sync_members_command(self.member_sync_service))
-        await register_economy(self, self.economy_service, self.settings.economy_voice_poll_seconds)
-        self.event_service.start()
-        self.order_service.start()
-        guild = discord.Object(id=self.settings.discord_guild_id)
-        self.tree.copy_global_to(guild=guild)
-        await self.tree.sync(guild=guild)
+        LOGGER.info("[ORDER-PANEL-TRACE] setup_hook entry")
+        try:
+            # Enregistrement avant la connexion Gateway : Discord peut router les
+            # custom_id persistants dès le premier événement d'interaction.
+            register_order_panel_view(self, self.order_interaction_service)
+            LOGGER.info("[ORDER-PANEL-TRACE] vue persistante enregistrée")
+            self.tree.add_command(build_profile_command(MemberService(self.api_client)))
+            self.tree.add_command(build_order_command(self.order_interaction_service))
+            self.tree.add_command(build_sync_members_command(self.member_sync_service))
+            await register_economy(self, self.economy_service, self.settings.economy_voice_poll_seconds)
+            self.event_service.start()
+            self.order_service.start()
+            guild = discord.Object(id=self.settings.discord_guild_id)
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+        except Exception:
+            LOGGER.exception("[ORDER-PANEL-TRACE] setup_hook exception")
+            raise
+        LOGGER.info("[ORDER-PANEL-TRACE] setup_hook exit success")
 
     async def on_ready(self) -> None:
+        LOGGER.info("[ORDER-PANEL-TRACE] on_ready entry guild_id=%s", self.settings.discord_guild_id)
         await self.order_panel_service.ensure_panel()
+        LOGGER.info("[ORDER-PANEL-TRACE] on_ready terminé")
 
     async def close(self) -> None:
         await self.order_service.stop()
