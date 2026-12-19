@@ -81,6 +81,20 @@ class PacteBot(commands.Bot):
         await self.order_panel_service.ensure_panel()
         LOGGER.info("[ORDER-PANEL-TRACE] on_ready terminé")
 
+    async def on_interaction(self, interaction: discord.Interaction) -> None:
+        data = interaction.data
+        custom_id = (
+            data.get("custom_id")
+            if interaction.type is discord.InteractionType.component and isinstance(data, dict)
+            else None
+        )
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] interaction received interaction_id=%s type=%s custom_id=%s",
+            interaction.id,
+            interaction.type.name,
+            custom_id,
+        )
+
     async def close(self) -> None:
         await self.order_service.stop()
         await self.event_service.stop()
