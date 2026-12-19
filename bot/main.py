@@ -20,9 +20,88 @@ from services.order_panel import OrderPanelService
 
 LOGGER = logging.getLogger(__name__)
 
+ORDER_PANEL_CUSTOM_IDS = (
+    "pacte:order-panel:domaine-du-chene",
+    "pacte:order-panel:guilde-des-artisans",
+    "pacte:order-panel:confrerie-de-lepee",
+)
+
+
+def _view_callback_name(item: object | None) -> str:
+    callback_wrapper = getattr(item, "callback", None)
+    callback = getattr(callback_wrapper, "callback", None)
+    return getattr(callback, "__name__", "unavailable")
+
+
+def _trace_persistent_view_registration(bot: commands.Bot, view: OrderPanelView) -> None:
+    try:
+        connection = getattr(bot, "_connection", None)
+        view_store = getattr(connection, "_view_store", None)
+        if view_store is None:
+            LOGGER.warning("[ORDER-PANEL-TRACE] ViewStore registration diagnostic unavailable")
+            return
+        registered = view_store._views.get(None, {})
+        for custom_id in ORDER_PANEL_CUSTOM_IDS:
+            item = next(
+                (child for child in view.children if child.custom_id == custom_id),
+                None,
+            )
+            registered_item = (
+                registered.get((item.type.value, custom_id)) if item is not None else None
+            )
+            LOGGER.info(
+                "[ORDER-PANEL-TRACE] ViewStore registration custom_id=%s found=%s view=%s callback=%s",
+                custom_id,
+                registered_item is not None,
+                type(getattr(registered_item, "view", None)).__name__ if registered_item else "unavailable",
+                _view_callback_name(registered_item),
+            )
+    except Exception:
+        LOGGER.exception("[ORDER-PANEL-TRACE] lecture diagnostique du registre impossible")
+
+
+def _trace_component_dispatch(bot: commands.Bot, interaction: discord.Interaction) -> None:
+    data = interaction.data
+    custom_id = data.get("custom_id") if isinstance(data, dict) else None
+    component_type = data.get("component_type") if isinstance(data, dict) else None
+    try:
+        connection = getattr(bot, "_connection", None)
+        view_store = getattr(connection, "_view_store", None)
+        if view_store is None:
+            LOGGER.warning(
+                "[ORDER-PANEL-TRACE] ViewStore dispatch diagnostic unavailable interaction_id=%s",
+                interaction.id,
+            )
+            return
+        key = (component_type, custom_id)
+        message_id = interaction.message.id if interaction.message is not None else None
+        item = view_store._views.get(message_id, {}).get(key) if message_id is not None else None
+        source = "message"
+        if item is None:
+            item = view_store._views.get(None, {}).get(key)
+            source = "persistent/global"
+        LOGGER.info(
+            "[ORDER-PANEL-TRACE] ViewStore resolution interaction_id=%s custom_id=%s component_type=%s found=%s source=%s view=%s callback=%s",
+            interaction.id,
+            custom_id,
+            component_type,
+            item is not None,
+            source if item is not None else "none",
+            type(getattr(item, "view", None)).__name__ if item is not None else "unavailable",
+            _view_callback_name(item),
+        )
+    except Exception:
+        LOGGER.exception(
+            "[ORDER-PANEL-TRACE] lecture diagnostique du dispatch impossible interaction_id=%s custom_id=%s",
+            interaction.id,
+            custom_id,
+        )
+
 
 def register_order_panel_view(bot: commands.Bot, order_interaction_service: OrderInteractionService) -> None:
-    bot.add_view(OrderPanelView(order_interaction_service))
+    view = OrderPanelView(order_interaction_service)
+    bot.add_view(view)
+    _trace_persistent_view_registration(bot, view)
 
 
 class PacteBot(commands.Bot):
@@ -94,6 +173,8 @@ class PacteBot(commands.Bot):
             interaction.type.name,
             custom_id,
         )
+        if interaction.type is discord.InteractionType.component:
+            _trace_component_dispatch(self, interaction)
 
     async def close(self) -> None:
         await self.order_service.stop()
