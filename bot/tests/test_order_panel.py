@@ -13,7 +13,6 @@ sys.path.insert(0, str(BOT_ROOT))
 
 from services.order_interactions import OrderInteractionService, OrderPanelView, OrderSearchModal
 from services.order_panel import PANEL_MARKER, OrderPanelService
-from main import register_order_panel_view
 
 
 class FakeApi:
@@ -84,6 +83,7 @@ class FakeChannel:
             id=1549033248535879800 + self.send_calls,
             author=SimpleNamespace(bot=True),
             embeds=[embed],
+            view=view,
             jump_url="https://discord.test/panel",
             edit=AsyncMock(),
         )
@@ -92,15 +92,19 @@ class FakeChannel:
 
 
 class OrderPanelTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self) -> None:
+    def setUp(self) -> None:
         self.channel = FakeChannel()
+        self.registered_views = []
         self.guild = SimpleNamespace(
             id=123,
             me=object(),
             get_channel=lambda _channel_id: self.channel,
             fetch_channel=AsyncMock(return_value=self.channel),
         )
-        self.bot = SimpleNamespace(get_guild=lambda _guild_id: self.guild)
+        self.bot = SimpleNamespace(
+            get_guild=lambda _guild_id: self.guild,
+            add_view=self.registered_views.append,
+        )
         self.api = FakeApi()
         self.orders = SimpleNamespace()
         self.service = OrderPanelService(self.bot, self.api, 123, self.orders)  # type: ignore[arg-type]
@@ -133,14 +137,30 @@ class OrderPanelTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(modal.faction_id, faction_id)
             self.assertEqual(modal.owner_id, 42)
 
-    async def test_startup_registers_persistent_view(self) -> None:
+    async def test_registration_creates_one_dispatchable_persistent_view(self) -> None:
         registered = []
         bot = SimpleNamespace(add_view=registered.append)
-        register_order_panel_view(bot, self.orders)  # type: ignore[arg-type]
+        service = OrderPanelService(bot, self.api, 123, self.orders)  # type: ignore[arg-type]
+        first_view = service.register_persistent_view()
+        second_view = service.register_persistent_view()
         self.assertEqual(len(registered), 1)
         registered_view = registered[0]
+        self.assertIs(first_view, second_view)
+        self.assertIs(service.view, registered_view)
         self.assertIsInstance(registered_view, OrderPanelView)
         self.assertIsNone(registered_view.timeout)
+        stopped_future = registered_view._BaseView__stopped
+        self.assertIsNotNone(stopped_future)
+        self.assertFalse(stopped_future.done())
+
+    async def test_service_constructed_before_loop_creates_view_inside_loop(self) -> None:
+        self.assertIsNone(self.service.view)
+        await self.service.ensure_panel()
+        self.assertIsNotNone(self.service.view)
+        self.assertEqual(self.registered_views, [self.service.view])
+        stopped_future = self.service.view._BaseView__stopped
+        self.assertIsNotNone(stopped_future)
+        self.assertFalse(stopped_future.done())
 
     async def test_unlinked_member_cannot_search_or_continue_from_panel(self) -> None:
         class Members:
@@ -164,8 +184,10 @@ class OrderPanelTests(unittest.IsolatedAsyncioTestCase):
         await self.service.ensure_panel()
         self.assertEqual(self.channel.send_calls, 1)
         self.assertIn(PANEL_MARKER, self.channel.messages[0].embeds[0].footer.text)
+        self.assertIs(self.channel.messages[0].view, self.service.view)
         await self.service.ensure_panel()
         self.assertEqual(self.channel.send_calls, 1)
+        self.assertIs(self.channel.messages[0].edit.await_args.kwargs["view"], self.service.view)
         self.assertEqual(sum(path.endswith("/claim") for path, _ in self.api.post_calls), 1)
 
     async def test_deleted_panel_is_recreated_once_and_relinked(self) -> None:

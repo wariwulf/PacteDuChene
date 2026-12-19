@@ -21,18 +21,29 @@ class OrderPanelService:
         self.bot = bot
         self.api = api
         self.guild_id = guild_id
-        self.view = OrderPanelView(orders)
+        self.orders = orders
+        self.view: OrderPanelView | None = None
         self._lock = asyncio.Lock()
+
+    def register_persistent_view(self) -> OrderPanelView:
+        """Create and register the single panel view while the event loop is running."""
+        asyncio.get_running_loop()
+        if self.view is None:
+            view = OrderPanelView(self.orders)
+            self.bot.add_view(view)
+            self.view = view
+        return self.view
 
     async def ensure_panel(self) -> None:
         # on_ready peut être rappelé après chaque reconnexion.
         async with self._lock:
             try:
-                await self._ensure_panel()
+                view = self.register_persistent_view()
+                await self._ensure_panel(view)
             except Exception:
                 LOGGER.exception("Impossible de vérifier le panneau permanent des commandes")
 
-    async def _ensure_panel(self) -> None:
+    async def _ensure_panel(self, view: OrderPanelView) -> None:
         factions_payload = await self.api.get("/factions/internal/bot/factions")
         data = factions_payload.get("data", {})
         factions = data.get("factions", []) if isinstance(data, dict) else []
@@ -84,7 +95,7 @@ class OrderPanelService:
                 try:
                     message = await channel.fetch_message(int(message_id))
                     if self._is_panel(message):
-                        await message.edit(view=self.view)
+                        await message.edit(view=view)
                         LOGGER.info("Panneau des commandes déjà présent dans le salon %s", channel_id)
                         return
                 except discord.NotFound:
@@ -117,7 +128,7 @@ class OrderPanelService:
                     color=discord.Color.dark_green(),
                 )
                 embed.set_footer(text=PANEL_MARKER)
-                existing = await channel.send(embed=embed, view=self.view, allowed_mentions=discord.AllowedMentions.none())
+                existing = await channel.send(embed=embed, view=view, allowed_mentions=discord.AllowedMentions.none())
             await self.api.post(
                 "/factions/internal/bot/order-panel/complete",
                 {"channelId": channel_id, "messageId": str(existing.id), "leaseToken": lease_token},
