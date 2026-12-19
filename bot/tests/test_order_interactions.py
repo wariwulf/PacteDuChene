@@ -96,7 +96,9 @@ class OrderInteractionTests(unittest.IsolatedAsyncioTestCase):
             {"itemId": f"item-{index}", "name": f"Objet {index}"} for index in range(30)
         ]}}
         items = await self.service.search_items("guilde-des-artisans", "épée & bouclier")
-        query = parse_qs(urlparse(self.api.get_calls[0]).query)
+        request = urlparse(self.api.get_calls[0])
+        self.assertEqual(request.path, "/internal/bot/paxdei/items/search")
+        query = parse_qs(request.query)
         self.assertEqual(query["factionId"], ["guilde-des-artisans"])
         self.assertEqual(query["q"], ["épée & bouclier"])
         self.assertEqual(query["limit"], ["25"])

@@ -48,7 +48,7 @@ class OrderInteractionService:
             raise ValueError("Ton compte Pacte n'est pas actif. Contacte un responsable du Pacte.")
 
     async def search_items(self, faction_id: str, query: str) -> list[dict[str, Any]]:
-        path = "/paxdei/items/search?" + urlencode({
+        path = "/internal/bot/paxdei/items/search?" + urlencode({
             "factionId": faction_id,
             "q": query,
             "limit": MAX_RESULTS,
