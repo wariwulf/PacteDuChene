@@ -30,7 +30,7 @@ class DiscordOrderService:
         self.poll_seconds = max(5, poll_seconds)
         self._task: asyncio.Task[None] | None = None
         self._publication_locks: dict[str, asyncio.Lock] = {}
-        self._known_threads_by_order: OrderedDict[str, discord.Thread] = OrderedDict()
+        self._known_channels_by_order: OrderedDict[str, discord.abc.GuildChannel] = OrderedDict()
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -83,20 +83,20 @@ class DiscordOrderService:
                 continue
 
             order_id = str(order.get("orderId") or "")
-            thread_id = str(order.get("discordThreadId") or "")
+            channel_id = str(order.get("discordThreadId") or "")
             message_id = str(order.get("discordMessageId") or "")
             status = str(order.get("status") or "")
 
-            if not thread_id.isdigit():
+            if not channel_id.isdigit():
                 continue
 
-            channel = guild.get_channel(int(thread_id))
+            channel = guild.get_channel(int(channel_id))
 
             # Les threads peuvent ne plus être présents dans le cache après un
             # redémarrage du bot ou après archivage. On tente donc une récupération.
-            if not isinstance(channel, discord.Thread):
+            if not isinstance(channel, (discord.Thread, discord.TextChannel)):
                 try:
-                    fetched = await self.bot.fetch_channel(int(thread_id))
+                    fetched = await self.bot.fetch_channel(int(channel_id))
                 except discord.NotFound:
                     # Le ticket a déjà été supprimé manuellement : on peut
                     # considérer le nettoyage Discord comme terminé et archiver
@@ -113,16 +113,16 @@ class DiscordOrderService:
                     continue
                 except (discord.Forbidden, discord.HTTPException):
                     LOGGER.warning(
-                        "Thread Discord introuvable ou inaccessible pour la commande %s (thread=%s)",
+                        "Salon Discord introuvable ou inaccessible pour la commande %s (channel=%s)",
                         order_id,
-                        thread_id,
+                        channel_id,
                     )
                     continue
 
-                if not isinstance(fetched, discord.Thread):
+                if not isinstance(fetched, (discord.Thread, discord.TextChannel)):
                     LOGGER.warning(
-                        "Le canal Discord %s n'est pas un thread pour la commande %s",
-                        thread_id,
+                        "Le canal Discord %s n'est ni un thread ni un salon textuel pour la commande %s",
+                        channel_id,
                         order_id,
                     )
                     continue
@@ -135,10 +135,15 @@ class DiscordOrderService:
                 me = guild.me
                 if me is not None:
                     permissions = channel.permissions_for(me)
-                    if not permissions.manage_threads:
+                    can_delete = (
+                        permissions.manage_threads
+                        if isinstance(channel, discord.Thread)
+                        else permissions.manage_channels
+                    )
+                    if not can_delete:
                         LOGGER.error(
-                            "Impossible de supprimer le ticket %s pour %s : le bot n'a pas la permission Manage Threads.",
-                            thread_id,
+                            "Impossible de supprimer le salon Discord %s pour %s : permission de gestion manquante.",
+                            channel_id,
                             order_id,
                         )
                         continue
@@ -148,27 +153,27 @@ class DiscordOrderService:
                         reason="Commande terminée — suppression automatique du ticket"
                     )
                     LOGGER.info(
-                        "Ticket Discord %s supprimé pour la commande %s",
-                        thread_id,
+                        "Salon Discord %s supprimé pour la commande %s",
+                        channel_id,
                         order_id,
                     )
                 except discord.NotFound:
                     LOGGER.info(
-                        "Ticket Discord %s déjà supprimé pour la commande %s",
-                        thread_id,
+                        "Salon Discord %s déjà supprimé pour la commande %s",
+                        channel_id,
                         order_id,
                     )
                 except discord.Forbidden:
                     LOGGER.error(
-                        "Impossible de supprimer le ticket Discord %s pour la commande %s : 403 Missing Permissions. Vérifier Manage Threads sur le salon parent.",
-                        thread_id,
+                        "Impossible de supprimer le salon Discord %s pour la commande %s : 403 Missing Permissions.",
+                        channel_id,
                         order_id,
                     )
                     continue
                 except discord.HTTPException:
                     LOGGER.exception(
-                        "Erreur Discord pendant la suppression du ticket %s pour la commande %s",
-                        thread_id,
+                        "Erreur Discord pendant la suppression du salon %s pour la commande %s",
+                        channel_id,
                         order_id,
                     )
                     continue
@@ -213,7 +218,7 @@ class DiscordOrderService:
                     STATUS_LABELS.get(status, status or "—"),
                 )
             except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                LOGGER.warning("Impossible de synchroniser le ticket Discord %s", thread_id)
+                LOGGER.warning("Impossible de synchroniser le salon Discord %s", channel_id)
 
 
     async def create_ticket(self, order: dict[str, Any], faction: dict[str, Any] | None) -> None:
@@ -285,6 +290,10 @@ class DiscordOrderService:
         if not isinstance(channel, discord.TextChannel):
             LOGGER.warning("Salon de commandes introuvable: %s", channel_id)
             return {"ok": False, "reason": "channel_unavailable"}
+        category = channel.category
+        if category is None:
+            LOGGER.error("Le salon de commandes %s n'appartient à aucune catégorie", channel_id)
+            return {"ok": False, "reason": "category_unavailable"}
 
         requester = order.get("requester") or {}
         requester_id = str(requester.get("discordId") or "")
@@ -303,15 +312,15 @@ class DiscordOrderService:
             LOGGER.error("Le bot n'est pas résolu comme membre du serveur %s", self.guild_id)
             return {"ok": False, "reason": "bot_member_unavailable"}
         permissions = channel.permissions_for(member)
+        category_permissions = category.permissions_for(member)
         required_permissions = {
             "view_channel": permissions.view_channel,
             "read_message_history": permissions.read_message_history,
             "embed_links": permissions.embed_links,
+            "send_messages": permissions.send_messages,
+            "category_view_channel": category_permissions.view_channel,
+            "manage_channels": category_permissions.manage_channels,
         }
-        if visibility == "PRIVATE":
-            # La liste des fils privés archivés, nécessaire à la reprise sans
-            # doublon, exige Manage Threads côté Discord.
-            required_permissions["manage_threads"] = permissions.manage_threads
         missing = [name for name, granted in required_permissions.items() if not granted]
         if missing:
             LOGGER.error(
@@ -323,54 +332,62 @@ class DiscordOrderService:
             return {"ok": False, "reason": "missing_permissions", "permissions": missing}
 
         try:
-            thread = self._known_threads_by_order.get(str(order.get("orderId")))
-            if thread is not None and (thread.name != title or thread.parent_id != channel.id):
-                thread = None
-            if thread is None:
-                thread = await self._find_existing_thread(channel, title, visibility)
-            if thread is None:
-                create_permission = permissions.create_private_threads if visibility == "PRIVATE" else permissions.create_public_threads
-                missing_create_permissions = []
-                if not create_permission:
-                    missing_create_permissions.append("create_private_threads" if visibility == "PRIVATE" else "create_public_threads")
-                if not permissions.send_messages_in_threads:
-                    missing_create_permissions.append("send_messages_in_threads")
-                if missing_create_permissions:
-                    LOGGER.error(
-                        "Permissions %s manquantes sur le salon %s pour la commande %s",
-                        ", ".join(missing_create_permissions),
-                        channel.id,
-                        order.get("orderId"),
-                    )
-                    return {"ok": False, "reason": "missing_create_thread_permission"}
-                thread_type = discord.ChannelType.private_thread if visibility == "PRIVATE" else discord.ChannelType.public_thread
-                thread = await channel.create_thread(
-                    name=title,
-                    type=thread_type,
-                    auto_archive_duration=10080,
-                    reason=f"Commande Pacte {order.get('orderId')}",
-                )
+            order_id = str(order.get("orderId"))
+            sequence = order.get("sequenceNumber")
+            if isinstance(sequence, int) and not isinstance(sequence, bool) and sequence > 0:
+                channel_name = f"commande-{sequence:03d}"
+            else:
+                channel_name = f"commande-{self.safe_name(order, requester)}"
+            channel_name = channel_name[:100]
+            marker = f"Pacte order: {order_id}"
+            order_channel = self._known_channels_by_order.get(order_id)
+            if order_channel is not None and (
+                getattr(order_channel, "category_id", None) != category.id
+                and not (isinstance(order_channel, discord.Thread) and order_channel.parent_id == channel.id)
+            ):
+                order_channel = None
+
+            # Keep recovery compatibility for orders whose old thread was
+            # created before its backend link was saved.
+            if order_channel is None:
+                order_channel = await self._find_existing_thread(channel, title, visibility)
+            if order_channel is None:
+                order_channel = await self._find_existing_order_channel(guild, category.id, marker)
+            if order_channel is None:
+                create_kwargs: dict[str, Any] = {
+                    "name": channel_name,
+                    "category": category,
+                    "topic": marker,
+                    "reason": f"Commande Pacte {order_id}",
+                }
                 if visibility == "PRIVATE":
-                    await self.add_private_members(thread, requester_id, str(faction.get("leaderRoleId") or ""), guild)
-            elif thread.archived:
-                existing_message = await self._find_order_message(thread, str(order.get("orderId")))
-                if existing_message is None:
-                    if not permissions.manage_threads:
-                        LOGGER.error("Manage Threads est requis pour reprendre le fil archivé de %s", order.get("orderId"))
-                        return {"ok": False, "reason": "manage_threads_required"}
-                    await thread.edit(archived=False, reason="Reprise de publication d'une commande Pacte")
-            self._remember_thread(str(order.get("orderId")), thread)
+                    create_kwargs["overwrites"] = self._private_channel_overwrites(guild, requester_id, faction)
+                order_channel = await guild.create_text_channel(**create_kwargs)
+            if isinstance(order_channel, discord.Thread):
+                thread_permissions = channel.permissions_for(member)
+                if not thread_permissions.send_messages_in_threads:
+                    LOGGER.error("send_messages_in_threads est requis pour reprendre l'ancien fil de %s", order_id)
+                    return {"ok": False, "reason": "send_messages_in_threads_required"}
+                if order_channel.archived:
+                    existing_message = await self._find_order_message(order_channel, order_id)
+                    if existing_message is None:
+                        if not permissions.manage_threads:
+                            LOGGER.error("Manage Threads est requis pour reprendre l'ancien fil de %s", order_id)
+                            return {"ok": False, "reason": "manage_threads_required"}
+                        await order_channel.edit(archived=False, reason="Reprise de publication d'une commande Pacte")
+            elif isinstance(order_channel, discord.TextChannel) and order_channel.name != channel_name:
+                await order_channel.edit(name=channel_name, reason=f"Réparation du salon de commande {order_id}")
+            self._remember_channel(order_id, order_channel)
 
             embed = self.build_embed(order, faction, requester)
-            message = await self._find_order_message(thread, str(order.get("orderId")))
+            message = await self._find_order_message(order_channel, order_id)
             if message is None:
-                if not permissions.send_messages_in_threads:
-                    LOGGER.error("send_messages_in_threads est requis pour terminer la publication de %s", order.get("orderId"))
-                    return {"ok": False, "reason": "send_messages_in_threads_required"}
-                message = await thread.send(embed=embed)
+                message = await order_channel.send(embed=embed)
             link_payload = {
+                # The backend validates this logical parent against orderChannelId.
+                # The actual new text channel is placed under the same category.
                 "parentChannelId": str(channel.id),
-                "threadId": str(thread.id),
+                "threadId": str(order_channel.id),
                 "messageId": str(message.id),
             }
             try:
@@ -388,12 +405,13 @@ class DiscordOrderService:
                 else:
                     LOGGER.exception("Résultat incertain de la liaison Discord pour la commande %s", order.get("orderId"))
                     return {"ok": False, "reason": "link_outcome_uncertain"}
-            LOGGER.info("Commande %s publiée dans le fil Discord %s", order.get("orderId"), thread.id)
-            return {"ok": True, "threadId": str(thread.id), "threadUrl": thread.jump_url}
+            LOGGER.info("Commande %s publiée dans le salon Discord %s", order_id, order_channel.id)
+            # Keep the existing publisher result keys for the confirmation view.
+            return {"ok": True, "threadId": str(order_channel.id), "threadUrl": order_channel.jump_url}
         except discord.NotFound:
-            self._known_threads_by_order.pop(str(order.get("orderId")), None)
-            LOGGER.warning("Fil Discord disparu pendant la publication de la commande %s", order.get("orderId"))
-            return {"ok": False, "reason": "thread_not_found"}
+            self._known_channels_by_order.pop(str(order.get("orderId")), None)
+            LOGGER.warning("Salon Discord disparu pendant la publication de la commande %s", order.get("orderId"))
+            return {"ok": False, "reason": "channel_not_found"}
         except discord.Forbidden:
             LOGGER.exception("Permissions Discord insuffisantes pour la commande %s", order.get("orderId"))
             return {"ok": False, "reason": "discord_forbidden"}
@@ -401,7 +419,7 @@ class DiscordOrderService:
             LOGGER.exception("Erreur Discord pendant la publication de la commande %s", order.get("orderId"))
             return {"ok": False, "reason": "discord_http_error"}
         except Exception:
-            LOGGER.exception("Impossible de créer le ticket Discord pour %s", order.get("orderId"))
+            LOGGER.exception("Impossible de publier le salon Discord pour %s", order.get("orderId"))
             return {"ok": False, "reason": "publication_failed"}
 
     async def _find_existing_thread(
@@ -422,8 +440,38 @@ class DiscordOrderService:
                 return thread
         return None
 
-    async def _find_order_message(self, thread: discord.Thread, order_id: str) -> discord.Message | None:
-        async for message in thread.history(limit=100, oldest_first=True):
+    async def _find_existing_order_channel(
+        self,
+        guild: discord.Guild,
+        category_id: int,
+        marker: str,
+    ) -> discord.TextChannel | None:
+        channels = list(guild.channels)
+        if not any(
+            isinstance(candidate, discord.TextChannel)
+            and candidate.category_id == category_id
+            and candidate.topic == marker
+            for candidate in channels
+        ):
+            try:
+                channels = list(await guild.fetch_channels())
+            except (discord.Forbidden, discord.HTTPException):
+                LOGGER.exception("Impossible de rechercher un salon déjà créé pour une commande")
+        for candidate in channels:
+            if (
+                isinstance(candidate, discord.TextChannel)
+                and candidate.category_id == category_id
+                and candidate.topic == marker
+            ):
+                return candidate
+        return None
+
+    async def _find_order_message(
+        self,
+        channel: discord.TextChannel | discord.Thread,
+        order_id: str,
+    ) -> discord.Message | None:
+        async for message in channel.history(limit=100, oldest_first=True):
             for embed in message.embeds:
                 if any(field.name == "Commande" and field.value == order_id for field in embed.fields):
                     return message
@@ -457,11 +505,35 @@ class DiscordOrderService:
             LOGGER.exception("Impossible de vérifier l'état de liaison Discord de la commande %s", order_id)
         return "unknown"
 
-    def _remember_thread(self, order_id: str, thread: discord.Thread) -> None:
-        self._known_threads_by_order[order_id] = thread
-        self._known_threads_by_order.move_to_end(order_id)
-        while len(self._known_threads_by_order) > 256:
-            self._known_threads_by_order.popitem(last=False)
+    def _remember_channel(self, order_id: str, channel: discord.abc.GuildChannel) -> None:
+        self._known_channels_by_order[order_id] = channel
+        self._known_channels_by_order.move_to_end(order_id)
+        while len(self._known_channels_by_order) > 256:
+            self._known_channels_by_order.popitem(last=False)
+
+    def _private_channel_overwrites(
+        self,
+        guild: discord.Guild,
+        requester_id: str,
+        faction: dict[str, Any],
+    ) -> dict[Any, discord.PermissionOverwrite]:
+        allow = discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True)
+        overwrites: dict[Any, discord.PermissionOverwrite] = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        }
+        if guild.me is not None:
+            overwrites[guild.me] = allow
+        if requester_id.isdigit():
+            overwrites[discord.Object(id=int(requester_id))] = allow
+        role_ids = [str(faction.get("leaderRoleId") or "")]
+        member_role_ids = faction.get("memberRoleIds", [])
+        if isinstance(member_role_ids, list):
+            role_ids.extend(str(role_id) for role_id in member_role_ids if role_id)
+        for role_id in role_ids:
+            role = guild.get_role(int(role_id)) if role_id.isdigit() else None
+            if role is not None:
+                overwrites[role] = allow
+        return overwrites
 
     async def add_private_members(self, thread: discord.Thread, requester_id: str, leader_role_id: str, guild: discord.Guild) -> None:
         ids: set[int] = set()
