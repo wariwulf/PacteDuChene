@@ -13,7 +13,7 @@ from services.members import MemberService
 from services.economy import EconomyService
 from services.member_sync import MemberSyncService
 from services.events import DiscordEventService
-from services.orders import DiscordOrderService
+from services.orders import DiscordOrderService, OrderManagementView
 from services.order_interactions import OrderInteractionService, build_order_command
 from services.order_panel import OrderPanelService
 
@@ -51,6 +51,7 @@ class PacteBot(commands.Bot):
         # La vue est créée dans la boucle asyncio et la même instance est
         # réutilisée par OrderPanelService pour publier/réattacher le message.
         self.order_panel_service.register_persistent_view()
+        self.add_view(OrderManagementView(self.order_service))
         self.tree.add_command(build_profile_command(MemberService(self.api_client)))
         self.tree.add_command(build_order_command(self.order_interaction_service))
         self.tree.add_command(build_sync_members_command(self.member_sync_service))

@@ -1,6 +1,6 @@
 import type { Response } from "express";
 import type { AuthenticatedRequest } from "../../middleware/auth.middleware";
-import { DiscordOrderLinkError, factionsService } from "./factions.service";
+import { DiscordOrderActionError, DiscordOrderLinkError, factionsService } from "./factions.service";
 import type { CreateOrderInput, FactionConfigData, OrderStatus } from "./factions.types";
 import { discordOrderPanelRepository } from "./factions.repository";
 
@@ -43,6 +43,28 @@ export async function botAttachDiscord(req: AuthenticatedRequest, res: Response)
 }
 export async function botArchiveOrder(req: AuthenticatedRequest, res: Response) { try { return res.json({ success: true, data: { order: await factionsService.archiveForBot(param(req, "orderId")) } }); } catch (e) { return fail(res, e, 400); } }
 export async function botFactions(_req: AuthenticatedRequest, res: Response) { try { return res.json({ success: true, data: { factions: await factionsService.list() } }); } catch (e) { return fail(res, e, 500); } }
+
+export async function botOrderAction(req: AuthenticatedRequest, res: Response) {
+  const body = req.body && typeof req.body === "object" && !Array.isArray(req.body)
+    ? req.body as Record<string, unknown>
+    : {};
+  if (Object.keys(body).some((key) => !["discordId", "channelId", "action"].includes(key))) {
+    return res.status(400).json({ success: false, code: "INVALID_REQUEST", message: "Champs d’action de commande invalides." });
+  }
+  try {
+    const order = await factionsService.applyDiscordOrderAction(
+      String(body.discordId ?? ""),
+      String(body.channelId ?? ""),
+      body.action,
+    );
+    return res.json({ success: true, data: { order } });
+  } catch (error) {
+    if (error instanceof DiscordOrderActionError) {
+      return res.status(error.statusCode).json({ success: false, code: error.code, message: error.message });
+    }
+    return fail(res, error, 500);
+  }
+}
 
 const discordIdPattern = /^\d{17,20}$/;
 const panelLeaseTokenPattern = /^[a-f0-9-]{36}$/i;

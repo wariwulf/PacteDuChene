@@ -12,7 +12,7 @@ BOT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BOT_ROOT))
 
 from api.client import PacteApiError
-from services.orders import DiscordOrderService
+from services.orders import DiscordOrderService, OrderManagementView
 
 
 FACTIONS = [
@@ -23,9 +23,10 @@ FACTIONS = [
 
 
 class FakeMessage:
-    def __init__(self, message_id: int, embed: discord.Embed) -> None:
+    def __init__(self, message_id: int, embed: discord.Embed, view=None) -> None:
         self.id = message_id
         self.embeds = [embed]
+        self.view = view
         self.edit = AsyncMock()
 
 
@@ -50,8 +51,8 @@ class FakeThread:
         for message in self.messages[:limit]:
             yield message
 
-    async def send(self, *, embed: discord.Embed) -> FakeMessage:
-        message = FakeMessage(1549033519433515101 + len(self.messages), embed)
+    async def send(self, *, embed: discord.Embed, view=None) -> FakeMessage:
+        message = FakeMessage(1549033519433515101 + len(self.messages), embed, view)
         self.messages.append(message)
         return message
 
@@ -106,8 +107,8 @@ def make_text_channel(channel_id: int, category: FakeCategory, name: str, topic:
         for message in channel.messages[:limit]:
             yield message
 
-    async def send(*, embed: discord.Embed) -> FakeMessage:
-        message = FakeMessage(1549033519433515101 + len(channel.messages), embed)
+    async def send(*, embed: discord.Embed, view=None) -> FakeMessage:
+        message = FakeMessage(1549033519433515101 + len(channel.messages), embed, view)
         channel.messages.append(message)
         return message
 
@@ -255,6 +256,9 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(link["threadId"], str(order_channel.id))
         self.assertNotEqual(link["threadId"], link["parentChannelId"])
         self.assertIn(int(faction["orderChannelId"]), channels)
+        self.assertIsInstance(order_channel.messages[0].view, OrderManagementView)
+        self.assertTrue(order_channel.messages[0].view.is_persistent())
+        self.assertEqual([item.label for item in order_channel.messages[0].view.children], ["Prendre en charge"])
 
     async def test_retry_after_link_failure_finds_existing_channel_and_message(self) -> None:
         service, api, _channels, guild, created, _raw_rows = make_service()

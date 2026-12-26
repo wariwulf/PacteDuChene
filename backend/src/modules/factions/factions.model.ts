@@ -61,6 +61,8 @@ const orderSchema = new Schema<OrderModelDocument>({
   discordParentChannelId: { type: String, trim: true },
   discordThreadId: { type: String, trim: true, index: true },
   discordMessageId: { type: String, trim: true },
+  assignedToId: { type: String, trim: true },
+  assignedToName: { type: String, trim: true, maxlength: 64 },
   statusMessage: { type: String, trim: true, maxlength: 2000 },
   completedAt: { type: Date },
   deliveredAt: { type: Date },

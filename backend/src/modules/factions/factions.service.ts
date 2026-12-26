@@ -68,6 +68,15 @@ export class BotOrderCreationError extends Error {
   }
 }
 
+export type DiscordOrderAction = "CLAIM" | "ACCEPT" | "START" | "READY" | "COMPLETE";
+
+export class DiscordOrderActionError extends Error {
+  constructor(public readonly statusCode: number, public readonly code: string, message: string) {
+    super(message);
+    this.name = "DiscordOrderActionError";
+  }
+}
+
 export function aggregateRecipeIngredients(
   entries: Array<{ item: OrderItemSnapshot; ingredients: RecipeIngredientSnapshot[] }>,
 ) {
@@ -307,12 +316,103 @@ export class FactionsService {
   async updateStatus(user: AuthenticatedUser, orderId: string, status: OrderStatus, message?: string) {
     const order = await ordersRepository.findById(orderId);
     if (!order) throw new Error("Commande introuvable.");
-    if (!(await this.canManage(user, order.factionId)) && !(isGlobalAdmin(user))) throw new Error("Seul le chef de faction peut gérer cette commande.");
+    if (order.archivedAt) throw new Error("Cette commande est archivée et ne peut plus être modifiée.");
+    const mayComplete = status === "COMPLETED" && (order.requesterId === user.id || isGlobalAdmin(user));
+    if (!mayComplete && !(await this.canManage(user, order.factionId)) && !(isGlobalAdmin(user))) throw new Error("Seul le chef de faction peut gérer cette commande.");
+    if (status === "COMPLETED" && !mayComplete) {
+      throw new Error("Seul le demandeur initial ou un administrateur peut terminer cette commande.");
+    }
     const allowedTransitions: Record<OrderStatus, OrderStatus[]> = {
       PENDING: ["ACCEPTED", "REFUSED", "CANCELLED"], ACCEPTED: ["IN_PROGRESS", "REFUSED", "CANCELLED"], IN_PROGRESS: ["READY", "CANCELLED"], READY: ["COMPLETED", "IN_PROGRESS"], COMPLETED: [], REFUSED: [], CANCELLED: [],
     };
-    if (status !== order.status && !allowedTransitions[order.status].includes(status)) throw new Error(`Transition ${order.status} → ${status} impossible.`);
-    return ordersRepository.updateStatus(orderId, status, message);
+    if (status === order.status) return order;
+    if (!allowedTransitions[order.status].includes(status)) throw new Error(`Transition ${order.status} → ${status} impossible.`);
+    const updated = await ordersRepository.updateStatus(orderId, order.status, status, message);
+    if (!updated) throw new Error("La commande a changé entre-temps. Actualise-la puis réessaie.");
+    return updated;
+  }
+
+  async applyDiscordOrderAction(discordIdInput: string, channelIdInput: string, actionInput: unknown) {
+    const discordId = String(discordIdInput ?? "").trim();
+    const channelId = String(channelIdInput ?? "").trim();
+    if (!/^\d{17,20}$/.test(discordId) || !/^\d{17,20}$/.test(channelId)) {
+      throw new DiscordOrderActionError(400, "INVALID_DISCORD_ID", "Identifiant Discord invalide.");
+    }
+    const action = String(actionInput ?? "").trim().toUpperCase() as DiscordOrderAction;
+    if (!["CLAIM", "ACCEPT", "START", "READY", "COMPLETE"].includes(action)) {
+      throw new DiscordOrderActionError(400, "INVALID_ACTION", "Action de commande invalide.");
+    }
+
+    const member = await botService.findMemberByDiscordId(discordId);
+    if (!member || member.status !== "ACTIVE") {
+      throw new DiscordOrderActionError(403, "ACCOUNT_INACTIVE", "Un compte Pacte actif lié à Discord est requis.");
+    }
+    const order = await ordersRepository.findByDiscordChannelId(channelId);
+    if (!order) throw new DiscordOrderActionError(404, "ORDER_NOT_FOUND", "Aucune commande n’est associée à ce salon.");
+    if (order.archivedAt) {
+      throw new DiscordOrderActionError(410, "ORDER_ARCHIVED", "Cette commande est archivée; ses actions ne sont plus disponibles.");
+    }
+    const faction = await this.get(order.factionId);
+    const isAdmin = member.role === UserRole.OWNER || member.role === UserRole.ADMIN;
+    const roleIds = isAdmin ? [] : await discordRoleIds(discordId);
+    const isLeader = roleIds.includes(faction.leaderRoleId);
+    const isFactionMember = isLeader || faction.memberRoleIds.some((roleId) => roleIds.includes(roleId));
+
+    if (action === "CLAIM") {
+      if (!isAdmin && !isFactionMember) {
+        throw new DiscordOrderActionError(403, "FACTION_MEMBERSHIP_REQUIRED", "Seuls les membres actifs de cette faction peuvent prendre la commande.");
+      }
+      if (order.status !== "PENDING") {
+        throw new DiscordOrderActionError(409, "ORDER_NOT_CLAIMABLE", "Cette commande n’est plus en attente.");
+      }
+      if (order.assignedToId && order.assignedToId !== member.memberId) {
+        throw new DiscordOrderActionError(409, "ORDER_ALREADY_CLAIMED", "Cette commande est déjà prise en charge par un autre artisan.");
+      }
+      const claimed = await ordersRepository.claim(order.orderId, member.memberId, member.displayName);
+      if (claimed) return claimed;
+      const current = await ordersRepository.findById(order.orderId);
+      if (current?.assignedToId === member.memberId) return current;
+      if (current?.assignedToId) {
+        throw new DiscordOrderActionError(409, "ORDER_ALREADY_CLAIMED", "Cette commande vient d’être prise en charge par un autre artisan.");
+      }
+      throw new DiscordOrderActionError(409, "ORDER_CHANGED", "La commande a changé; actualise le salon puis réessaie.");
+    }
+
+    const transitions: Record<Exclude<DiscordOrderAction, "CLAIM">, { from: OrderStatus; to: OrderStatus }> = {
+      ACCEPT: { from: "PENDING", to: "ACCEPTED" },
+      START: { from: "ACCEPTED", to: "IN_PROGRESS" },
+      READY: { from: "IN_PROGRESS", to: "READY" },
+      COMPLETE: { from: "READY", to: "COMPLETED" },
+    };
+    const transition = transitions[action as Exclude<DiscordOrderAction, "CLAIM">];
+    if (order.status !== transition.from) {
+      throw new DiscordOrderActionError(409, "INVALID_TRANSITION", `La commande doit être au statut ${transition.from} pour cette action.`);
+    }
+
+    if (action === "COMPLETE") {
+      if (order.requesterId !== member.memberId && !isAdmin) {
+        throw new DiscordOrderActionError(403, "COMPLETION_FORBIDDEN", "Seul le demandeur initial ou un administrateur peut terminer cette commande.");
+      }
+    } else {
+      if (!isAdmin && !isFactionMember) {
+        throw new DiscordOrderActionError(403, "FACTION_MEMBERSHIP_REQUIRED", "Un membre actif de la faction est requis pour faire progresser cette commande.");
+      }
+      const isAssigned = order.assignedToId === member.memberId;
+      if (!isAdmin && !isLeader && !isAssigned) {
+        throw new DiscordOrderActionError(403, "ORDER_NOT_ASSIGNED_TO_MEMBER", "Prends d’abord cette commande en charge pour la faire progresser.");
+      }
+    }
+
+    const updated = await ordersRepository.transitionStatus(
+      order.orderId,
+      transition.from,
+      transition.to,
+      action !== "COMPLETE" && !isAdmin && !isLeader ? member.memberId : undefined,
+    );
+    if (!updated) {
+      throw new DiscordOrderActionError(409, "ORDER_CHANGED", "La commande a changé; actualise le salon puis réessaie.");
+    }
+    return updated;
   }
 
   async attachDiscord(orderIdInput: string, parentChannelIdInput: string, threadIdInput: string, messageIdInput: string) {
@@ -346,7 +446,17 @@ export class FactionsService {
     if (current.discordThreadId === threadId) return current;
     throw new DiscordOrderLinkError(409, "THREAD_ALREADY_LINKED", "Un autre fil Discord est déjà associé à cette commande.");
   }
-  async archiveForBot(orderId: string) { return ordersRepository.markArchived(orderId); }
+  async archiveForBot(orderId: string) {
+    const order = await ordersRepository.findById(orderId);
+    if (!order) throw new Error("Commande introuvable.");
+    if (order.status !== "COMPLETED") {
+      throw new Error("Seule une commande terminée peut être archivée.");
+    }
+    if (order.archivedAt) return order; // Idempotent si la réponse API précédente a été perdue.
+    const archived = await ordersRepository.markArchived(orderId);
+    if (!archived) throw new Error("La commande n’est plus terminée; archivage refusé.");
+    return archived;
+  }
   async internalActiveOrdersForBot() {
     const { Order } = await import("./factions.model");
     return Order.find({

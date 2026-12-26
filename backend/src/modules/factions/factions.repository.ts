@@ -50,9 +50,13 @@ export class OrdersRepository {
     return Order.find({ factionId: { $in: factionIds }, $or: [{ visibility: "PUBLIC" }, { requesterId: memberId }] }).sort({ createdAt: -1 }).lean();
   }
   async findForRequester(requesterId: string) { return Order.find({ requesterId }).sort({ createdAt: -1 }).lean(); }
-  async updateStatus(orderId: string, status: OrderStatus, statusMessage?: string) {
+  async updateStatus(orderId: string, expectedStatus: OrderStatus, status: OrderStatus, statusMessage?: string) {
     return Order.findOneAndUpdate(
-      { orderId },
+      {
+        orderId,
+        status: expectedStatus,
+        $or: [{ archivedAt: { $exists: false } }, { archivedAt: null }],
+      },
       {
         $set: {
           status,
@@ -66,9 +70,54 @@ export class OrdersRepository {
     ).lean();
   }
 
+  async findByDiscordChannelId(channelId: string) {
+    return Order.findOne({ discordThreadId: channelId }).lean();
+  }
+
+  async claim(orderId: string, memberId: string, displayName: string) {
+    return Order.findOneAndUpdate(
+      {
+        orderId,
+        status: "PENDING",
+        $or: [
+          { assignedToId: { $exists: false } },
+          { assignedToId: null },
+          { assignedToId: "" },
+          { assignedToId: memberId },
+        ],
+      },
+      { $set: { assignedToId: memberId, assignedToName: displayName } },
+      { returnDocument: "after" },
+    ).lean();
+  }
+
+  async transitionStatus(
+    orderId: string,
+    expectedStatus: OrderStatus,
+    nextStatus: OrderStatus,
+    requiredAssigneeId?: string,
+  ) {
+    return Order.findOneAndUpdate(
+      {
+        orderId,
+        status: expectedStatus,
+        ...(requiredAssigneeId ? { assignedToId: requiredAssigneeId } : {}),
+      },
+      {
+        $set: {
+          status: nextStatus,
+          ...(nextStatus === "COMPLETED"
+            ? { completedAt: new Date(), deliveredAt: new Date() }
+            : {}),
+        },
+      },
+      { returnDocument: "after" },
+    ).lean();
+  }
+
   async markArchived(orderId: string) {
     return Order.findOneAndUpdate(
-      { orderId },
+      { orderId, status: "COMPLETED" },
       { $set: { archivedAt: new Date() } },
       { returnDocument: "after" },
     ).lean();

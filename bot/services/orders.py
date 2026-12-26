@@ -7,13 +7,15 @@ from typing import Any
 
 import discord
 
-from api.client import PacteApiClient
+from api.client import PacteApiClient, PacteApiError
 
 LOGGER = logging.getLogger(__name__)
 
 STATUS_LABELS = {
     "PENDING": "🟡 En attente",
+    "ACCEPTED": "🟠 Acceptée",
     "IN_PROGRESS": "🔨 En cours",
+    "READY": "📦 Prête",
     "COMPLETED": "✅ Terminée",
     "DELIVERED": "📦 Livrée",
     "REFUSED": "❌ Refusée",
@@ -211,7 +213,23 @@ class DiscordOrderService:
                         value=STATUS_LABELS.get(status, status or "—"),
                         inline=True,
                     )
-                await message.edit(embed=current)
+                assigned_to = str(order.get("assignedToName") or "").strip()
+                for field in list(current.fields):
+                    if field.name == "Artisan responsable":
+                        if assigned_to:
+                            current.set_field_at(
+                                current.fields.index(field),
+                                name="Artisan responsable",
+                                value=assigned_to,
+                                inline=True,
+                            )
+                        else:
+                            current.remove_field(current.fields.index(field))
+                        break
+                else:
+                    if assigned_to:
+                        current.add_field(name="Artisan responsable", value=assigned_to, inline=True)
+                await message.edit(embed=current, view=OrderManagementView(self, order))
                 LOGGER.info(
                     "Commande %s synchronisée sur Discord : %s",
                     order_id,
@@ -382,7 +400,9 @@ class DiscordOrderService:
             embed = self.build_embed(order, faction, requester)
             message = await self._find_order_message(order_channel, order_id)
             if message is None:
-                message = await order_channel.send(embed=embed)
+                message = await order_channel.send(embed=embed, view=OrderManagementView(self, order))
+            else:
+                await message.edit(embed=embed, view=OrderManagementView(self, order))
             link_payload = {
                 # The backend validates this logical parent against orderChannelId.
                 # The actual new text channel is placed under the same category.
@@ -592,6 +612,9 @@ class DiscordOrderService:
         if sequence_label != "—":
             embed.add_field(name="Numéro séquentiel", value=sequence_label, inline=True)
         embed.add_field(name="Demandeur", value=self.safe_name(order, requester), inline=True)
+        assigned_to = str(order.get("assignedToName") or "").strip()
+        if assigned_to:
+            embed.add_field(name="Artisan responsable", value=assigned_to, inline=True)
         embed.add_field(name="Statut", value=STATUS_LABELS.get(str(order.get("status")), str(order.get("status", "—"))), inline=True)
         embed.add_field(name="Visibilité", value="🔒 Privée" if order.get("visibility") == "PRIVATE" else "👥 Publique", inline=True)
         items = order.get("items") or []
@@ -616,6 +639,62 @@ class DiscordOrderService:
         embed.set_footer(text="Le Pacte du Chêne · Commandes")
         return embed
 
+    async def handle_order_action(self, interaction: discord.Interaction, action: str) -> None:
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        channel_id = str(interaction.channel_id or "")
+        try:
+            payload = await self.api.post(
+                "/factions/internal/bot/orders/actions",
+                {"discordId": str(interaction.user.id), "channelId": channel_id, "action": action},
+            )
+            data = payload.get("data", {})
+            order = data.get("order") if isinstance(data, dict) else None
+            if not isinstance(order, dict) or not order.get("orderId"):
+                raise PacteApiError("Le backend a renvoyé une réponse de commande invalide.")
+        except PacteApiError as error:
+            await interaction.followup.send(f"❌ {error}", ephemeral=True)
+            return
+        except Exception:
+            LOGGER.exception("Action Discord impossible pour la commande du salon %s", channel_id)
+            await interaction.followup.send("❌ Impossible de mettre à jour cette commande. Réessaie après actualisation du salon.", ephemeral=True)
+            return
+
+        message = interaction.message
+        if message is not None:
+            current = message.embeds[0].copy() if message.embeds else self.build_embed(order, order.get("faction", {}), {})
+            status = str(order.get("status") or "—")
+            for field in list(current.fields):
+                if field.name == "Statut":
+                    current.set_field_at(
+                        current.fields.index(field),
+                        name="Statut",
+                        value=STATUS_LABELS.get(status, status),
+                        inline=field.inline,
+                    )
+                elif field.name == "Artisan responsable":
+                    assigned_to = str(order.get("assignedToName") or "").strip()
+                    if assigned_to:
+                        current.set_field_at(current.fields.index(field), name=field.name, value=assigned_to, inline=field.inline)
+                    else:
+                        current.remove_field(current.fields.index(field))
+            else:
+                if not any(field.name == "Artisan responsable" for field in current.fields):
+                    assigned_to = str(order.get("assignedToName") or "").strip()
+                    if assigned_to:
+                        current.add_field(name="Artisan responsable", value=assigned_to, inline=True)
+            try:
+                await message.edit(embed=current, view=OrderManagementView(self, order))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                LOGGER.warning("Backend mis à jour mais impossible de rafraîchir le message Discord de %s", order.get("orderId"))
+        confirmation = {
+            "CLAIM": "Tu es maintenant responsable de cette commande.",
+            "ACCEPT": "Commande acceptée.",
+            "START": "Fabrication démarrée.",
+            "READY": "Commande marquée prête.",
+            "COMPLETE": "Commande terminée. Le salon sera clôturé après confirmation backend.",
+        }.get(action, "Commande mise à jour.")
+        await interaction.followup.send(confirmation, ephemeral=True)
+
     def add_multiline_fields(self, embed: discord.Embed, field_name: str, lines: list[str], order_id: str) -> None:
         chunks: list[str] = []
         current = ""
@@ -636,3 +715,51 @@ class DiscordOrderService:
                 LOGGER.warning("Informations du message Discord tronquées par les limites d'embed pour %s", order_id)
                 break
             embed.add_field(name=label[:256], value=chunk, inline=False)
+
+
+ORDER_ACTIONS: dict[str, tuple[str, discord.ButtonStyle]] = {
+    "CLAIM": ("Prendre en charge", discord.ButtonStyle.primary),
+    "ACCEPT": ("Accepter", discord.ButtonStyle.success),
+    "START": ("Démarrer la fabrication", discord.ButtonStyle.primary),
+    "READY": ("Marquer prête", discord.ButtonStyle.success),
+    "COMPLETE": ("Terminer la commande", discord.ButtonStyle.danger),
+}
+
+
+class OrderManagementButton(discord.ui.Button["OrderManagementView"]):
+    def __init__(self, action: str) -> None:
+        label, style = ORDER_ACTIONS[action]
+        super().__init__(
+            label=label,
+            style=style,
+            custom_id=f"pacte:order-action:{action.lower()}",
+        )
+        self.action = action
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if self.view is not None:
+            await self.view.service.handle_order_action(interaction, self.action)
+
+
+class OrderManagementView(discord.ui.View):
+    """Persistent action IDs; message-specific instances only show the next action."""
+
+    def __init__(self, service: DiscordOrderService, order: dict[str, Any] | None = None) -> None:
+        super().__init__(timeout=None)
+        self.service = service
+        if order is None:
+            actions = list(ORDER_ACTIONS)
+        else:
+            status = str(order.get("status") or "")
+            if status == "PENDING":
+                actions = ["ACCEPT"] if order.get("assignedToId") else ["CLAIM"]
+            elif status == "ACCEPTED":
+                actions = ["START"]
+            elif status == "IN_PROGRESS":
+                actions = ["READY"]
+            elif status == "READY":
+                actions = ["COMPLETE"]
+            else:
+                actions = []
+        for action in actions:
+            self.add_item(OrderManagementButton(action))

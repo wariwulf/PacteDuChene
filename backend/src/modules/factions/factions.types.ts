@@ -49,6 +49,8 @@ export interface OrderDocumentData {
   discordParentChannelId?: string;
   discordThreadId?: string;
   discordMessageId?: string;
+  assignedToId?: string;
+  assignedToName?: string;
   statusMessage?: string;
   createdAt?: Date;
   updatedAt?: Date;

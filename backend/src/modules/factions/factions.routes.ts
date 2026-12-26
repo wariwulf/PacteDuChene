@@ -19,6 +19,7 @@ bot.use(requireBotAuth);
 bot.get("/pending-orders", controller.botPendingOrders);
 bot.get("/active-orders", controller.botActiveOrders);
 bot.get("/factions", controller.botFactions);
+bot.post("/orders/actions", controller.botOrderAction);
 bot.get("/order-panel", controller.botGetOrderPanel);
 bot.post("/order-panel/claim", controller.botClaimOrderPanel);
 bot.post("/order-panel/complete", controller.botCompleteOrderPanel);
