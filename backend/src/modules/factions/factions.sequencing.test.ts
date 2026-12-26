@@ -182,7 +182,7 @@ test("status updates do not overwrite the reserved sequence number", async () =>
   };
 
   try {
-    const updated = await ordersRepository.updateStatus("CMD-test", "ACCEPTED");
+    const updated = await ordersRepository.updateStatus("CMD-test", "PENDING", "ACCEPTED");
     assert.equal((updated as any).sequenceNumber, 7);
     assert.equal(capturedUpdate.$set.status, "ACCEPTED");
     assert.equal("sequenceNumber" in capturedUpdate.$set, false);
