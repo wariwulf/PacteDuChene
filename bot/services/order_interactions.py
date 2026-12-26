@@ -63,7 +63,7 @@ class OrderInteractionService:
     async def create_order(self, discord_id: int, faction_id: str, item_id: str, quantity: int) -> dict[str, Any]:
         # Le backend refait tous les contrôles d'identité et métier au moment de créer.
         return await self.api.post(
-            f"/factions/{faction_id}/orders",
+            f"/internal/bot/factions/{faction_id}/orders",
             {"discordId": str(discord_id), "itemId": item_id, "quantity": quantity},
         )
 

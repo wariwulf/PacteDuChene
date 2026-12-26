@@ -167,7 +167,7 @@ class OrderInteractionTests(unittest.IsolatedAsyncioTestCase):
         request = interaction()
         await view.confirm.callback(request)
         self.assertEqual(self.api.post_calls, [(
-            "/factions/domaine-du-chene/orders",
+            "/internal/bot/factions/domaine-du-chene/orders",
             {"discordId": "42", "itemId": "wood", "quantity": 2},
         )])
         message = request.followup.send.await_args.args[0]
