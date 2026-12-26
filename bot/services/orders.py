@@ -447,16 +447,6 @@ class DiscordOrderService:
         marker: str,
     ) -> discord.TextChannel | None:
         channels = list(guild.channels)
-        if not any(
-            isinstance(candidate, discord.TextChannel)
-            and candidate.category_id == category_id
-            and candidate.topic == marker
-            for candidate in channels
-        ):
-            try:
-                channels = list(await guild.fetch_channels())
-            except (discord.Forbidden, discord.HTTPException):
-                LOGGER.exception("Impossible de rechercher un salon déjà créé pour une commande")
         for candidate in channels:
             if (
                 isinstance(candidate, discord.TextChannel)
@@ -464,6 +454,41 @@ class DiscordOrderService:
                 and candidate.topic == marker
             ):
                 return candidate
+
+        # Guild.fetch_channels() converts every returned channel before handing
+        # the list back. One channel type newer than this discord.py version
+        # therefore breaks the whole lookup. Read raw metadata and fetch only
+        # matching text channels so unknown types are ignored safely.
+        http = getattr(getattr(guild, "_state", None), "http", None)
+        get_raw_channels = getattr(http, "get_all_guild_channels", None)
+        if not callable(get_raw_channels):
+            raise RuntimeError("La recherche brute des salons Discord est indisponible; reprise suspendue pour éviter un doublon.")
+        try:
+            raw_channels = await get_raw_channels(guild.id)
+        except Exception as error:
+            raise RuntimeError(
+                "Impossible de vérifier les salons existants; reprise suspendue pour éviter un doublon."
+            ) from error
+
+        matches = [
+            raw for raw in raw_channels
+            if isinstance(raw, dict)
+            and str(raw.get("type")) == "0"
+            and str(raw.get("parent_id") or "") == str(category_id)
+            and str(raw.get("topic") or "") == marker
+            and str(raw.get("id") or "").isdigit()
+        ]
+        for raw in matches:
+            channel_id = int(raw["id"])
+            cached = guild.get_channel(channel_id)
+            if isinstance(cached, discord.TextChannel):
+                return cached
+            try:
+                fetched = await self.bot.fetch_channel(channel_id)
+            except discord.NotFound:
+                continue
+            if isinstance(fetched, discord.TextChannel):
+                return fetched
         return None
 
     async def _find_order_message(

@@ -152,6 +152,7 @@ def make_service():
         for faction in FACTIONS
     }
     guild = SimpleNamespace(
+        id=123456789012345678,
         me=object(),
         default_role=object(),
         channels=list(channels.values()),
@@ -161,26 +162,42 @@ def make_service():
         get_role=lambda _role_id: None,
     )
     created: list[FakeTextChannel] = []
+    all_channels = list(channels.values())
+    raw_channel_rows: list[dict] = []
 
     async def create_text_channel(**kwargs):
         created_channel = make_text_channel(1549033519433515200 + len(created), kwargs["category"], kwargs["name"], kwargs["topic"])
         created.append(created_channel)
+        all_channels.append(created_channel)
         guild.channels.append(created_channel)
         return created_channel
 
     async def fetch_channels():
-        return guild.channels
+        raise discord.InvalidData("Unknown channel type 20")
+
+    async def get_raw_channels(_guild_id: int):
+        return [
+            {
+                "id": str(channel.id),
+                "type": 0,
+                "parent_id": str(channel.category_id),
+                "topic": channel.topic,
+            }
+            for channel in guild.channels
+        ] + raw_channel_rows
+
+    guild._state = SimpleNamespace(http=SimpleNamespace(get_all_guild_channels=AsyncMock(side_effect=get_raw_channels)))
 
     guild.create_text_channel = AsyncMock(side_effect=create_text_channel)
     guild.fetch_channels = AsyncMock(side_effect=fetch_channels)
 
     async def fetch_channel(channel_id: int):
-        return next((channel for channel in guild.channels if channel.id == channel_id), None)
+        return next((channel for channel in all_channels if channel.id == channel_id), None)
 
     bot = SimpleNamespace(get_guild=lambda _guild_id: guild, fetch_channel=fetch_channel)
     api = FakeApi()
     service = DiscordOrderService(bot, api, 123456789012345678, "https://pacte.example")
-    return service, api, channels, guild, created
+    return service, api, channels, guild, created, raw_channel_rows
 
 
 class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
@@ -203,7 +220,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         return await service.publish_created_order(order, user)  # type: ignore[arg-type]
 
     async def test_creates_text_channel_under_common_category_using_backend_sequence(self) -> None:
-        service, api, _channels, guild, created = make_service()
+        service, api, _channels, guild, created, _raw_rows = make_service()
         for faction in FACTIONS:
             order = self.order(faction["factionId"], 1)
             order["orderId"] = f"CMD-{faction['factionId']}"
@@ -217,7 +234,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(api.post_calls), 3)
 
     async def test_initial_message_contains_order_data_and_backend_link_uses_existing_contract(self) -> None:
-        service, api, channels, _guild, created = make_service()
+        service, api, channels, _guild, created, _raw_rows = make_service()
         faction = FACTIONS[1]
         result = await self.publish(service, self.order(faction["factionId"], 12))
         order_channel = created[0]
@@ -240,7 +257,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(int(faction["orderChannelId"]), channels)
 
     async def test_retry_after_link_failure_finds_existing_channel_and_message(self) -> None:
-        service, api, _channels, guild, created = make_service()
+        service, api, _channels, guild, created, _raw_rows = make_service()
         faction = FACTIONS[0]
         order = self.order(faction["factionId"])
         api.pending_orders = [{"orderId": order["orderId"]}]
@@ -259,7 +276,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(api.post_calls), 2)
 
     async def test_retry_after_creation_timeout_recovers_channel_by_topic_marker(self) -> None:
-        service, api, _channels, guild, created = make_service()
+        service, api, _channels, guild, created, _raw_rows = make_service()
         order = self.order(FACTIONS[0]["factionId"])
         create = guild.create_text_channel.side_effect
 
@@ -279,8 +296,35 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(created[0].messages), 1)
         self.assertEqual(len(api.post_calls), 1)
 
+    async def test_unknown_channel_type_does_not_break_raw_recovery_of_existing_text_channel(self) -> None:
+        service, api, _channels, guild, created, raw_rows = make_service()
+        order = self.order(FACTIONS[0]["factionId"])
+        marker = f"Pacte order: {order['orderId']}"
+        recovered = make_text_channel(1568041254049153031, guild.channels[0].category, "commande-001", marker)
+        guild._available_channels = [recovered]
+        raw_rows.extend([
+            {"id": "1568041254049153000", "type": 20, "parent_id": str(recovered.category_id), "topic": "unrelated"},
+            {"id": str(recovered.id), "type": 0, "parent_id": str(recovered.category_id), "topic": marker},
+        ])
+        original_fetch = service.bot.fetch_channel
+
+        async def fetch_channel(channel_id: int):
+            if channel_id == recovered.id:
+                return recovered
+            return await original_fetch(channel_id)
+
+        service.bot.fetch_channel = fetch_channel
+        result = await self.publish(service, order)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["threadId"], str(recovered.id))
+        self.assertEqual(len(created), 0)
+        self.assertEqual(len(recovered.messages), 1)
+        guild.fetch_channels.assert_not_awaited()
+        self.assertEqual(guild._state.http.get_all_guild_channels.await_count, 1)
+        self.assertEqual(api.post_calls[0][1]["threadId"], str(recovered.id))
+
     async def test_uncertain_backend_link_response_is_reconciled_without_duplicate_channel(self) -> None:
-        service, api, _channels, _guild, created = make_service()
+        service, api, _channels, _guild, created, _raw_rows = make_service()
         order = self.order(FACTIONS[0]["factionId"])
         api.active_orders = [{
             "orderId": order["orderId"],
@@ -296,7 +340,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(api.post_calls), 1)
 
     async def test_status_sync_updates_dedicated_channel_message(self) -> None:
-        service, api, _channels, _guild, created = make_service()
+        service, api, _channels, _guild, created, _raw_rows = make_service()
         order = self.order(FACTIONS[0]["factionId"])
         await self.publish(service, order)
         channel = created[0]
@@ -312,7 +356,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("En cours", {field.name: field.value for field in embed.fields}["Statut"])
 
     async def test_completed_dedicated_channel_is_deleted_then_archived_in_backend(self) -> None:
-        service, api, _channels, _guild, created = make_service()
+        service, api, _channels, _guild, created, _raw_rows = make_service()
         order = self.order(FACTIONS[0]["factionId"])
         await self.publish(service, order)
         channel = created[0]
@@ -330,7 +374,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def test_existing_legacy_thread_is_reused_and_not_replaced(self) -> None:
-        service, api, channels, _guild, created = make_service()
+        service, api, channels, _guild, created, _raw_rows = make_service()
         faction = FACTIONS[0]
         parent = channels[int(faction["orderChannelId"])]
         legacy = FakeThread(123123123123123123, "Domaine du Chêne #001", parent.id)
@@ -343,7 +387,7 @@ class OrderPublicationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.post_calls[0][1]["threadId"], str(legacy.id))
 
     async def test_missing_category_permissions_prevent_channel_creation(self) -> None:
-        service, api, _channels, guild, _created = make_service()
+        service, api, _channels, guild, _created, _raw_rows = make_service()
         parent = guild.channels[0]
         parent.category.permissions_for = lambda _member: SimpleNamespace(view_channel=True, manage_channels=False)
         result = await self.publish(service, self.order(FACTIONS[0]["factionId"]))
