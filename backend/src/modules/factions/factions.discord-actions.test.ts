@@ -248,7 +248,6 @@ test("archived orders reject Discord actions before any transition", async () =>
     assert.equal(state.transitions.length, 0);
   });
 });
-\n
 
 test("bot archive endpoint logic refuses non-completed orders and is idempotent after completion", async () => {
   const originalFindOrder = ordersRepository.findById;
